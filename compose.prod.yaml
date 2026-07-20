@@ -1,0 +1,74 @@
+name: incidentloom-prod
+
+x-backend-prod: &backend-prod
+  build:
+    context: ./backend
+    target: production
+  environment:
+    SIGNALOPS_ENVIRONMENT: ${INCIDENTLOOM_RUNTIME_ENVIRONMENT:-test}
+  volumes: !reset []
+
+services:
+  frontend:
+    container_name: incidentloom-prod-frontend
+    build:
+      context: ./frontend
+      target: production
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+        NEXT_PUBLIC_APP_ENV: ${NEXT_PUBLIC_APP_ENV:-development}
+        NEXT_PUBLIC_SHOW_DEMO_EMAIL: ${NEXT_PUBLIC_SHOW_DEMO_EMAIL:-false}
+        NEXT_PUBLIC_SHOW_DEMO_NOTICE: ${NEXT_PUBLIC_SHOW_DEMO_NOTICE:-true}
+        NEXT_PUBLIC_DEMO_ALLOW_AI_GENERATION: ${NEXT_PUBLIC_DEMO_ALLOW_AI_GENERATION:-false}
+    volumes: !reset []
+    ports: !override
+      - "${PROD_FRONTEND_PORT:-3100}:3000"
+
+  api:
+    <<: *backend-prod
+    container_name: incidentloom-prod-api
+    command: uvicorn signalops.interfaces.api.main:app --host 0.0.0.0 --port 8000
+    ports: !override
+      - "${PROD_API_PORT:-8100}:8000"
+
+  worker:
+    <<: *backend-prod
+    container_name: incidentloom-prod-worker
+    command: python -m signalops.interfaces.worker
+
+  migrate:
+    container_name: incidentloom-prod-migrate
+    build:
+      context: ./backend
+      target: migration
+    environment:
+      SIGNALOPS_ENVIRONMENT: ${INCIDENTLOOM_RUNTIME_ENVIRONMENT:-test}
+      SIGNALOPS_DATABASE_URL: postgresql+asyncpg://signalops:change-me-for-non-local-use@postgres:5432/signalops
+    volumes: !reset []
+
+  postgres:
+    container_name: incidentloom-prod-postgres
+
+  redis:
+    container_name: incidentloom-prod-redis
+
+  qdrant:
+    container_name: incidentloom-prod-qdrant
+
+networks:
+  app:
+    name: incidentloom-prod-app
+  data:
+    name: incidentloom-prod-data
+
+volumes:
+  postgres_data:
+    name: incidentloom-prod-postgres-data
+  redis_data:
+    name: incidentloom-prod-redis-data
+  qdrant_data:
+    name: incidentloom-prod-qdrant-data
+  frontend_node_modules:
+    name: incidentloom-prod-frontend-node-modules
+  frontend_next:
+    name: incidentloom-prod-frontend-next

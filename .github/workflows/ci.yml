@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend development image
+        run: docker compose build api
+      - name: Formatting
+        run: docker compose run --rm --no-deps api ruff format --check src tests
+      - name: Lint
+        run: docker compose run --rm --no-deps api ruff check src tests
+      - name: Type check
+        run: docker compose run --rm --no-deps api mypy src
+      - name: Tests
+        run: docker compose run --rm --no-deps api pytest --cov=signalops --cov-report=term-missing
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build frontend development image
+        run: docker compose build frontend
+      - name: Formatting
+        run: docker compose run --rm --no-deps frontend npm run format:check
+      - name: Lint
+        run: docker compose run --rm --no-deps frontend npm run lint
+      - name: Type check
+        run: docker compose run --rm --no-deps frontend npm run typecheck
+      - name: Tests
+        run: docker compose run --rm --no-deps frontend npm test -- --run
+      - name: Production build
+        run: docker build --target production -t signalops-frontend:ci frontend
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose model
+        run: docker compose config --quiet
+

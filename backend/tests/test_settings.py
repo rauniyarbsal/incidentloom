@@ -1,0 +1,75 @@
+import pytest
+from pydantic import ValidationError
+
+from signalops.infrastructure.settings import Settings
+
+
+def test_settings_reject_invalid_dependency_timeout() -> None:
+    with pytest.raises(ValidationError):
+        Settings(dependency_timeout_seconds=0)  # type: ignore[call-arg]
+
+
+def test_settings_have_safe_local_defaults() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.environment == "development"
+    assert settings.database_url.startswith("postgresql+asyncpg://")
+    assert settings.product_name == "IncidentLoom"
+    assert settings.application_name == "IncidentLoom API"
+    assert "Evidence-grounded" in settings.product_tagline
+
+
+def test_settings_reject_deterministic_ai_in_production() -> None:
+    with pytest.raises(ValidationError, match="production AI provider"):
+        Settings(
+            _env_file=None,
+            environment="production",
+            access_token_secret="x" * 32,
+            cookie_secure=True,
+            cookie_samesite="none",
+            cors_origins=["https://app.incidentloom.example"],
+            embedding_provider="openai",
+            embedding_openai_api_key="configured",
+            ai_provider="deterministic",
+        )
+
+
+def test_settings_require_key_for_openai_ai_provider() -> None:
+    with pytest.raises(ValidationError, match="SIGNALOPS_AI_OPENAI_API_KEY"):
+        Settings(_env_file=None, ai_provider="openai")
+
+
+def deployed_settings(**changes: object) -> dict[str, object]:
+    values: dict[str, object] = {
+        "_env_file": None,
+        "environment": "demo",
+        "demo_mode": True,
+        "access_token_secret": "x" * 32,
+        "cookie_secure": True,
+        "cookie_samesite": "none",
+        "cors_origins": ["https://app.incidentloom.example"],
+    }
+    values.update(changes)
+    return values
+
+
+def test_demo_settings_require_responder_identity() -> None:
+    with pytest.raises(ValidationError, match="never be an admin"):
+        Settings(**deployed_settings(demo_user_role="admin"))  # type: ignore[arg-type]
+
+
+def test_settings_reject_wildcard_credentialed_cors() -> None:
+    with pytest.raises(ValidationError, match="Wildcard CORS"):
+        Settings(_env_file=None, cors_origins=["*"])
+
+
+def test_demo_settings_reject_insecure_cookie() -> None:
+    with pytest.raises(ValidationError, match="Secure cookies"):
+        Settings(**deployed_settings(cookie_secure=False))  # type: ignore[arg-type]
+
+
+def test_demo_settings_reject_localhost_origin() -> None:
+    with pytest.raises(ValidationError, match="Localhost CORS"):
+        Settings(  # type: ignore[arg-type]
+            **deployed_settings(cors_origins=["http://localhost:3000"])
+        )

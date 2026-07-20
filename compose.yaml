@@ -1,0 +1,218 @@
+name: ${COMPOSE_PROJECT_NAME:-signalops}
+
+x-app-logging: &app-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-backend: &backend
+  build:
+    context: ./backend
+    target: development
+  env_file:
+    - path: ./.env
+      required: false
+  environment:
+    SIGNALOPS_ENVIRONMENT: ${SIGNALOPS_ENVIRONMENT:-development}
+    SIGNALOPS_LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    SIGNALOPS_DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://signalops:change-me-for-non-local-use@postgres:5432/signalops}
+    SIGNALOPS_REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    SIGNALOPS_QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+    SIGNALOPS_CORS_ORIGINS: '${SIGNALOPS_CORS_ORIGINS:-["http://localhost:3000"]}'
+    SIGNALOPS_ACCESS_TOKEN_SECRET: ${SIGNALOPS_ACCESS_TOKEN_SECRET:-local-development-secret-change-before-production}
+    SIGNALOPS_ACCESS_TOKEN_MINUTES: ${SIGNALOPS_ACCESS_TOKEN_MINUTES:-10}
+    SIGNALOPS_REFRESH_TOKEN_DAYS: ${SIGNALOPS_REFRESH_TOKEN_DAYS:-14}
+    SIGNALOPS_COOKIE_SECURE: ${SIGNALOPS_COOKIE_SECURE:-false}
+    SIGNALOPS_COOKIE_SAMESITE: ${SIGNALOPS_COOKIE_SAMESITE:-lax}
+    SIGNALOPS_COOKIE_DOMAIN: ${SIGNALOPS_COOKIE_DOMAIN:-}
+    SIGNALOPS_DEMO_MODE: ${SIGNALOPS_DEMO_MODE:-false}
+    SIGNALOPS_DEMO_USER_EMAIL: ${SIGNALOPS_DEMO_USER_EMAIL:-demo@incidentloom.app}
+    SIGNALOPS_DEMO_USER_ROLE: ${SIGNALOPS_DEMO_USER_ROLE:-responder}
+    SIGNALOPS_DEMO_USER_PASSWORD: ${SIGNALOPS_DEMO_USER_PASSWORD:-}
+    SIGNALOPS_DEMO_ALLOW_AI_GENERATION: ${SIGNALOPS_DEMO_ALLOW_AI_GENERATION:-false}
+    SIGNALOPS_DEMO_RESET_SECRET: ${SIGNALOPS_DEMO_RESET_SECRET:-}
+    SIGNALOPS_DEMO_RESET_AUTHORIZATION: ${SIGNALOPS_DEMO_RESET_AUTHORIZATION:-}
+    SIGNALOPS_DEMO_RESET_GUARD: ${SIGNALOPS_DEMO_RESET_GUARD:-}
+    SIGNALOPS_DEMO_DATABASE_NAME: ${SIGNALOPS_DEMO_DATABASE_NAME:-}
+    SIGNALOPS_QDRANT_API_KEY: ${SIGNALOPS_QDRANT_API_KEY:-}
+    SIGNALOPS_DEPLOYED_API_URL: ${SIGNALOPS_DEPLOYED_API_URL:-}
+    SIGNALOPS_DEPLOYED_FRONTEND_URL: ${SIGNALOPS_DEPLOYED_FRONTEND_URL:-}
+    SIGNALOPS_OUTBOX_POLL_INTERVAL_SECONDS: ${SIGNALOPS_OUTBOX_POLL_INTERVAL_SECONDS:-1}
+    SIGNALOPS_OUTBOX_BATCH_SIZE: ${SIGNALOPS_OUTBOX_BATCH_SIZE:-25}
+    SIGNALOPS_OUTBOX_MAX_ATTEMPTS: ${SIGNALOPS_OUTBOX_MAX_ATTEMPTS:-5}
+    SIGNALOPS_OUTBOX_LEASE_SECONDS: ${SIGNALOPS_OUTBOX_LEASE_SECONDS:-60}
+    SIGNALOPS_OUTBOX_BASE_BACKOFF_SECONDS: ${SIGNALOPS_OUTBOX_BASE_BACKOFF_SECONDS:-2}
+    SIGNALOPS_EMBEDDING_PROVIDER: ${SIGNALOPS_EMBEDDING_PROVIDER:-deterministic}
+    SIGNALOPS_EMBEDDING_VERSION: ${SIGNALOPS_EMBEDDING_VERSION:-deterministic-v1}
+    SIGNALOPS_EMBEDDING_DIMENSIONS: ${SIGNALOPS_EMBEDDING_DIMENSIONS:-256}
+    SIGNALOPS_EMBEDDING_OPENAI_API_KEY: ${SIGNALOPS_EMBEDDING_OPENAI_API_KEY:-}
+    SIGNALOPS_EMBEDDING_OPENAI_MODEL: ${SIGNALOPS_EMBEDDING_OPENAI_MODEL:-text-embedding-3-small}
+    SIGNALOPS_SEMANTIC_CHUNK_CHARACTERS: ${SIGNALOPS_SEMANTIC_CHUNK_CHARACTERS:-1800}
+    SIGNALOPS_SEMANTIC_QDRANT_TIMEOUT_SECONDS: ${SIGNALOPS_SEMANTIC_QDRANT_TIMEOUT_SECONDS:-10}
+    SIGNALOPS_AI_PROVIDER: ${SIGNALOPS_AI_PROVIDER:-deterministic}
+    SIGNALOPS_AI_PROMPT_VERSION: ${SIGNALOPS_AI_PROMPT_VERSION:-incident-briefing-v1}
+    SIGNALOPS_AI_OPENAI_API_KEY: ${SIGNALOPS_AI_OPENAI_API_KEY:-}
+    SIGNALOPS_AI_OPENAI_MODEL: ${SIGNALOPS_AI_OPENAI_MODEL:-gpt-4.1-mini}
+    SIGNALOPS_AI_OPENAI_BASE_URL: ${SIGNALOPS_AI_OPENAI_BASE_URL:-https://api.openai.com/v1}
+    SIGNALOPS_AI_TIMEOUT_SECONDS: ${SIGNALOPS_AI_TIMEOUT_SECONDS:-45}
+  volumes:
+    - ./backend/src:/app/src
+    - ./backend/tests:/app/tests
+    - ./backend/migrations:/app/migrations
+    - ./backend/alembic.ini:/app/alembic.ini:ro
+  networks:
+    - app
+    - data
+  init: true
+  logging: *app-logging
+
+services:
+  frontend:
+    container_name: signalops-frontend
+    build:
+      context: ./frontend
+      target: development
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+      NEXT_PUBLIC_APP_ENV: ${NEXT_PUBLIC_APP_ENV:-development}
+      NEXT_PUBLIC_SHOW_DEMO_EMAIL: ${NEXT_PUBLIC_SHOW_DEMO_EMAIL:-false}
+      NEXT_PUBLIC_SHOW_DEMO_NOTICE: ${NEXT_PUBLIC_SHOW_DEMO_NOTICE:-true}
+      NEXT_PUBLIC_DEMO_ALLOW_AI_GENERATION: ${NEXT_PUBLIC_DEMO_ALLOW_AI_GENERATION:-false}
+      API_INTERNAL_URL: http://api:8000/api/v1
+      NEXT_TELEMETRY_DISABLED: "1"
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/public:/app/public
+      - frontend_node_modules:/app/node_modules
+      - frontend_next:/app/.next
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks: [app]
+    init: true
+    logging: *app-logging
+
+  api:
+    <<: *backend
+    container_name: signalops-api
+    command: uvicorn signalops.interfaces.api.main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health/live')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  worker:
+    <<: *backend
+    container_name: signalops-worker
+    command: python -m signalops.interfaces.worker
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-m", "signalops.interfaces.worker_health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    container_name: signalops-migrate
+    command: alembic upgrade head
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  postgres:
+    container_name: signalops-postgres
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-signalops}
+      POSTGRES_USER: ${POSTGRES_USER:-signalops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-for-non-local-use}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks: [data]
+    logging: *app-logging
+
+  redis:
+    container_name: signalops-redis
+    image: redis:7.4-alpine
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks: [data]
+    logging: *app-logging
+
+  qdrant:
+    container_name: signalops-qdrant
+    image: qdrant/qdrant:v1.12.5
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333'"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks: [data]
+    logging: *app-logging
+
+  otel-collector:
+    container_name: signalops-otel-collector
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./monitoring/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    profiles: [observability]
+    networks: [app]
+    restart: unless-stopped
+    logging: *app-logging
+
+networks:
+  app:
+    name: signalops-app
+  data:
+    name: signalops-data
+    internal: true
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  frontend_node_modules:
+  frontend_next:

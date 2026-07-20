@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import asyncio
+import signal
+from datetime import timedelta
+
+import structlog
+
+from signalops.application.ai import AIService
+from signalops.application.outbox_worker import OutboxProcessor, audit_logging_handler
+from signalops.application.semantic import SemanticIndexingService
+from signalops.application.semantic_ports import EmbeddingProvider
+from signalops.domain.outbox import OutboxEvent, OutboxEventType
+from signalops.domain.semantic import SemanticEntityType
+from signalops.infrastructure.ai_providers import OpenAICompatibleProvider, create_ai_provider
+from signalops.infrastructure.ai_retrieval import SemanticAIRetriever
+from signalops.infrastructure.database.session import close_database, session_factory
+from signalops.infrastructure.embeddings import OpenAIEmbeddingProvider, create_embedding_provider
+from signalops.infrastructure.logging import configure_logging
+from signalops.infrastructure.qdrant import QdrantVectorStore
+from signalops.infrastructure.repositories.ai import SqlAlchemyAIRepository
+from signalops.infrastructure.repositories.outbox import SqlAlchemyOutboxRepository
+from signalops.infrastructure.repositories.search import SqlAlchemySearchRepository
+from signalops.infrastructure.repositories.semantic import SqlAlchemySemanticRepository
+from signalops.infrastructure.settings import Settings, get_settings
+
+
+class WorkerRuntime:
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._stop = asyncio.Event()
+        self._logger = structlog.get_logger()
+
+    async def run(self) -> None:
+        registered = [event_type.value for event_type in OutboxEventType]
+        self._logger.info(
+            "worker_started",
+            registered_events=registered,
+            poll_interval_seconds=self._settings.outbox_poll_interval_seconds,
+            batch_size=self._settings.outbox_batch_size,
+        )
+        try:
+            while not self._stop.is_set():
+                processed = await self._poll_once()
+                if processed == 0:
+                    try:
+                        await asyncio.wait_for(
+                            self._stop.wait(),
+                            timeout=self._settings.outbox_poll_interval_seconds,
+                        )
+                    except TimeoutError:
+                        pass
+        finally:
+            await close_database()
+            self._logger.info("worker_stopped")
+
+    async def _poll_once(self) -> int:
+        vector_store: QdrantVectorStore | None = None
+        embeddings: EmbeddingProvider | None = None
+        ai_provider = None
+        try:
+            async with session_factory() as session:
+                repository = SqlAlchemyOutboxRepository(session)
+                semantic_repository = SqlAlchemySemanticRepository(session)
+                embeddings = create_embedding_provider(self._settings)
+                vector_store = QdrantVectorStore(
+                    str(self._settings.qdrant_url),
+                    embeddings.dimensions,
+                    self._settings.semantic_qdrant_timeout_seconds,
+                    api_key=self._settings.qdrant_api_key.get_secret_value()
+                    if self._settings.qdrant_api_key
+                    else None,
+                )
+                semantic = SemanticIndexingService(
+                    semantic_repository,
+                    embeddings,
+                    vector_store,
+                    chunk_characters=self._settings.semantic_chunk_characters,
+                )
+                ai_provider = create_ai_provider(self._settings)
+                ai_service = AIService(
+                    SqlAlchemyAIRepository(session),
+                    ai_provider,
+                    prompt_version=self._settings.ai_prompt_version,
+                    retriever=SemanticAIRetriever(
+                        embeddings, vector_store, SqlAlchemySearchRepository(session)
+                    ),
+                )
+
+                async def handler(event: OutboxEvent) -> None:
+                    await audit_logging_handler(event)
+                    entity_type = _semantic_entity_type(event.event_type)
+                    if entity_type:
+                        await semantic.index(
+                            event.organization_id,
+                            entity_type,
+                            event.aggregate_id,
+                            force=bool(event.payload.get("semanticReindex")),
+                        )
+                    if event.event_type == OutboxEventType.AI_BRIEFING_REQUESTED.value:
+                        await ai_service.process_generation(
+                            event.organization_id, event.aggregate_id
+                        )
+
+                processor = OutboxProcessor(
+                    repository,
+                    {event_type.value: handler for event_type in OutboxEventType},
+                    batch_size=self._settings.outbox_batch_size,
+                    lease_timeout=timedelta(seconds=self._settings.outbox_lease_seconds),
+                    base_backoff_seconds=self._settings.outbox_base_backoff_seconds,
+                )
+                return await processor.process_batch()
+        except Exception as exc:
+            self._logger.exception("worker_poll_failed", error=str(exc))
+            try:
+                await asyncio.wait_for(
+                    self._stop.wait(), timeout=self._settings.outbox_poll_interval_seconds
+                )
+            except TimeoutError:
+                pass
+            return 0
+        finally:
+            if vector_store:
+                await vector_store.aclose()
+            if isinstance(embeddings, OpenAIEmbeddingProvider):
+                await embeddings.aclose()
+            if isinstance(ai_provider, OpenAICompatibleProvider):
+                await ai_provider.aclose()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+async def main() -> None:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    runtime = WorkerRuntime(settings)
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, runtime.stop)
+    await runtime.run()
+
+
+def _semantic_entity_type(event_type: str) -> SemanticEntityType | None:
+    return {
+        OutboxEventType.RUNBOOK_CREATED.value: SemanticEntityType.RUNBOOK,
+        OutboxEventType.RUNBOOK_UPDATED.value: SemanticEntityType.RUNBOOK,
+        OutboxEventType.EVIDENCE_CREATED.value: SemanticEntityType.EVIDENCE,
+        OutboxEventType.TIMELINE_EVENT_CREATED.value: SemanticEntityType.TIMELINE,
+        OutboxEventType.INCIDENT_CREATED.value: SemanticEntityType.INCIDENT,
+        OutboxEventType.INCIDENT_UPDATED.value: SemanticEntityType.INCIDENT,
+        OutboxEventType.INCIDENT_TRANSITIONED.value: SemanticEntityType.INCIDENT,
+        OutboxEventType.SERVICE_CREATED.value: SemanticEntityType.SERVICE,
+        OutboxEventType.SERVICE_UPDATED.value: SemanticEntityType.SERVICE,
+    }.get(event_type)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
