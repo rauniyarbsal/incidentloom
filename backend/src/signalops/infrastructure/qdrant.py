@@ -13,6 +13,7 @@ from signalops.domain.search import (
 from signalops.domain.semantic import SemanticDocument, SemanticEntityType
 
 logger = structlog.get_logger()
+FILTERABLE_PAYLOAD_FIELDS = ("organization_id", "entity_id")
 
 
 class QdrantVectorStore:
@@ -43,7 +44,17 @@ class QdrantVectorStore:
                 json={"vectors": {"size": self._dimensions, "distance": "Cosine"}},
             )
         response.raise_for_status()
+        await self._ensure_payload_indexes(collection)
         self._ensured.add(collection)
+
+    async def _ensure_payload_indexes(self, collection: str) -> None:
+        for field_name in FILTERABLE_PAYLOAD_FIELDS:
+            response = await self._client.put(
+                f"/collections/{collection}/index",
+                params={"wait": "true"},
+                json={"field_name": field_name, "field_schema": "keyword"},
+            )
+            _raise_for_status_with_response_body(response)
 
     async def replace_entity(
         self,
@@ -152,6 +163,8 @@ class QdrantVectorStore:
             if existing.status_code == 404:
                 continue
             existing.raise_for_status()
+            await self._ensure_payload_indexes(collection)
+            self._ensured.add(collection)
             response = await self._client.post(
                 f"/collections/{collection}/points/delete",
                 params={"wait": "true"},

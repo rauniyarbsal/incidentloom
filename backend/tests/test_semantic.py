@@ -195,26 +195,117 @@ async def test_qdrant_creates_collection_and_uses_stable_point_ids() -> None:
         await store.aclose()
     upserts = [body for method, path, body in requests if path.endswith("/points")]
     deletes = [body for method, path, body in requests if path.endswith("/points/delete")]
+    payload_indexes = [body for method, path, body in requests if path.endswith("/index")]
     assert len(upserts) == 2
     assert upserts[0]["points"][0]["id"] == upserts[1]["points"][0]["id"]
-    assert (
-        deletes
-        == [
-            {
-                "filter": {
-                    "must": [
-                        {
-                            "key": "organization_id",
-                            "match": {"value": str(source.organization_id)},
-                        },
-                        {"key": "entity_id", "match": {"value": str(source.entity_id)}},
-                    ]
-                }
+    assert payload_indexes == [
+        {"field_name": "organization_id", "field_schema": "keyword"},
+        {"field_name": "entity_id", "field_schema": "keyword"},
+    ]
+    assert deletes == [
+        {
+            "filter": {
+                "must": [
+                    {
+                        "key": "organization_id",
+                        "match": {"value": str(source.organization_id)},
+                    },
+                    {"key": "entity_id", "match": {"value": str(source.entity_id)}},
+                ]
             }
-        ]
-        * 2
-    )
+        }
+    ] * 2
     assert any(path == "/collections/runbooks" for _, path, _ in requests)
+
+
+async def test_qdrant_ensures_payload_indexes_for_existing_collection() -> None:
+    requests: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = None
+        if request.content:
+            import json
+
+            body = json.loads(request.content)
+        requests.append((request.method, request.url.path, body))
+        return httpx.Response(200, json={"result": True})
+
+    store = QdrantVectorStore("http://qdrant:6333", 2, transport=httpx.MockTransport(handler))
+    try:
+        await store.ensure_collection("runbooks")
+        await store.ensure_collection("runbooks")
+    finally:
+        await store.aclose()
+
+    assert requests == [
+        ("GET", "/collections/runbooks", None),
+        (
+            "PUT",
+            "/collections/runbooks/index",
+            {"field_name": "organization_id", "field_schema": "keyword"},
+        ),
+        (
+            "PUT",
+            "/collections/runbooks/index",
+            {"field_name": "entity_id", "field_schema": "keyword"},
+        ),
+    ]
+
+
+async def test_qdrant_delete_organization_ensures_payload_indexes() -> None:
+    requests: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = None
+        if request.content:
+            import json
+
+            body = json.loads(request.content)
+        requests.append((request.method, request.url.path, body))
+        return httpx.Response(200, json={"result": True})
+
+    store = QdrantVectorStore("http://qdrant:6333", 2, transport=httpx.MockTransport(handler))
+    organization_id = uuid4()
+    try:
+        await store.delete_organization(organization_id)
+    finally:
+        await store.aclose()
+
+    delete_paths = [path for method, path, _ in requests if path.endswith("/points/delete")]
+    assert len(delete_paths) == len(SemanticEntityType)
+    for delete_path in delete_paths:
+        collection_path = delete_path.removesuffix("/points/delete")
+        collection_requests = [
+            (method, path, body)
+            for method, path, body in requests
+            if path.startswith(f"{collection_path}/")
+        ]
+        assert collection_requests == [
+            (
+                "PUT",
+                f"{collection_path}/index",
+                {"field_name": "organization_id", "field_schema": "keyword"},
+            ),
+            (
+                "PUT",
+                f"{collection_path}/index",
+                {"field_name": "entity_id", "field_schema": "keyword"},
+            ),
+            (
+                "POST",
+                delete_path,
+                {
+                    "filter": {
+                        "must": [
+                            {
+                                "key": "organization_id",
+                                "match": {"value": str(organization_id)},
+                            }
+                        ]
+                    }
+                },
+            ),
+        ]
 
 
 async def test_qdrant_delete_logs_full_error_response_before_raising() -> None:
