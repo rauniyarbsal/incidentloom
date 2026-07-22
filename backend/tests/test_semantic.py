@@ -197,19 +197,23 @@ async def test_qdrant_creates_collection_and_uses_stable_point_ids() -> None:
     deletes = [body for method, path, body in requests if path.endswith("/points/delete")]
     assert len(upserts) == 2
     assert upserts[0]["points"][0]["id"] == upserts[1]["points"][0]["id"]
-    assert deletes == [
-        {
-            "filter": {
-                "must": [
-                    {
-                        "key": "organization_id",
-                        "match": {"value": str(source.organization_id)},
-                    },
-                    {"key": "entity_id", "match": {"value": str(source.entity_id)}},
-                ]
+    assert (
+        deletes
+        == [
+            {
+                "filter": {
+                    "must": [
+                        {
+                            "key": "organization_id",
+                            "match": {"value": str(source.organization_id)},
+                        },
+                        {"key": "entity_id", "match": {"value": str(source.entity_id)}},
+                    ]
+                }
             }
-        }
-    ] * 2
+        ]
+        * 2
+    )
     assert any(path == "/collections/runbooks" for _, path, _ in requests)
 
 
