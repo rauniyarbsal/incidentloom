@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
+import structlog
 
 from signalops.domain.search import (
     SearchResultType,
@@ -10,6 +11,8 @@ from signalops.domain.search import (
     SemanticSearchCandidate,
 )
 from signalops.domain.semantic import SemanticDocument, SemanticEntityType
+
+logger = structlog.get_logger()
 
 
 class QdrantVectorStore:
@@ -65,7 +68,7 @@ class QdrantVectorStore:
             params={"wait": "true"},
             json={"filter": identity_filter},
         )
-        delete_response.raise_for_status()
+        _raise_for_status_with_response_body(delete_response)
         points = []
         for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
             point_id = uuid5(
@@ -163,7 +166,7 @@ class QdrantVectorStore:
                     }
                 },
             )
-            response.raise_for_status()
+            _raise_for_status_with_response_body(response)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -187,3 +190,15 @@ def _result_type(entity_type: SemanticEntityType) -> SearchResultType:
         SemanticEntityType.INCIDENT: SearchResultType.INCIDENT,
         SemanticEntityType.SERVICE: SearchResultType.SERVICE,
     }[entity_type]
+
+
+def _raise_for_status_with_response_body(response: httpx.Response) -> None:
+    if response.is_error:
+        logger.error(
+            "qdrant_request_failed",
+            method=response.request.method,
+            url=str(response.request.url),
+            status_code=response.status_code,
+            response_body=response.text,
+        )
+    response.raise_for_status()

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from httpx import AsyncClient
+from structlog.testing import capture_logs
 
 from signalops.application.semantic import SemanticIndexingService
 from signalops.domain.semantic import (
@@ -193,9 +194,50 @@ async def test_qdrant_creates_collection_and_uses_stable_point_ids() -> None:
     finally:
         await store.aclose()
     upserts = [body for method, path, body in requests if path.endswith("/points")]
+    deletes = [body for method, path, body in requests if path.endswith("/points/delete")]
     assert len(upserts) == 2
     assert upserts[0]["points"][0]["id"] == upserts[1]["points"][0]["id"]
+    assert deletes == [
+        {
+            "filter": {
+                "must": [
+                    {
+                        "key": "organization_id",
+                        "match": {"value": str(source.organization_id)},
+                    },
+                    {"key": "entity_id", "match": {"value": str(source.entity_id)}},
+                ]
+            }
+        }
+    ] * 2
     assert any(path == "/collections/runbooks" for _, path, _ in requests)
+
+
+async def test_qdrant_delete_logs_full_error_response_before_raising() -> None:
+    error_body = '{"status":{"error":"invalid points selector"},"time":0.0}'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/points/delete"):
+            return httpx.Response(400, text=error_body)
+        return httpx.Response(200, json={"result": True})
+
+    store = QdrantVectorStore("http://qdrant:6333", 2, transport=httpx.MockTransport(handler))
+    try:
+        with capture_logs() as logs, pytest.raises(httpx.HTTPStatusError):
+            await store.replace_entity(document(), ["chunk"], [[0.1, 0.2]], "v1")
+    finally:
+        await store.aclose()
+
+    assert logs == [
+        {
+            "event": "qdrant_request_failed",
+            "log_level": "error",
+            "method": "POST",
+            "url": "http://qdrant:6333/collections/runbooks/points/delete?wait=true",
+            "status_code": 400,
+            "response_body": error_body,
+        }
+    ]
 
 
 async def test_semantic_operations_reject_unauthenticated(client: AsyncClient) -> None:
