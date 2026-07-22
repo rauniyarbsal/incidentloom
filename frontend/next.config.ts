@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const appEnvironment = process.env.NEXT_PUBLIC_APP_ENV ?? "development";
-const apiUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+const apiUrl =
+  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 if (["demo", "production"].includes(appEnvironment)) {
   if (!apiUrl.startsWith("https://"))
     throw new Error("Deployed frontend builds require an HTTPS API URL");
