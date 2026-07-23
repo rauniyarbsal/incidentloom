@@ -1,9 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import {
-  createPublicEnvironment,
-  PUBLIC_DEMO_WARNING,
-} from "@/config/environment";
+import { createPublicEnvironment } from "@/config/environment";
 import LoginPage, { LoginEnvironmentNotices } from "./page";
 
 const login = vi.fn().mockResolvedValue(undefined);
@@ -32,17 +29,26 @@ test("submits local credentials and enters the protected shell", async () => {
   expect(replace).toHaveBeenCalledWith("/");
 });
 
-test("shows the synthetic warning in demo without exposing credentials by default", () => {
-  render(
+test("does not show a portfolio warning or credentials in demo by default", () => {
+  const { container } = render(
     <LoginEnvironmentNotices
       environment={createPublicEnvironment({ appEnv: "demo" })}
     />,
   );
-  expect(screen.getByText(PUBLIC_DEMO_WARNING)).toBeInTheDocument();
-  expect(
-    screen.queryByText(/admin@incidentloom\.local/),
-  ).not.toBeInTheDocument();
-  expect(screen.queryByText(/demo@incidentloom\.app/)).not.toBeInTheDocument();
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("retains the demo account hint when enabled", () => {
+  render(
+    <LoginEnvironmentNotices
+      environment={createPublicEnvironment({
+        appEnv: "demo",
+        showDemoEmail: "true",
+      })}
+    />,
+  );
+  expect(screen.getByText("Demo account:")).toBeInTheDocument();
+  expect(screen.getByText(/demo@incidentloom\.app/)).toBeInTheDocument();
 });
 
 test("production renders no local or demo account guidance", () => {

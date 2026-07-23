@@ -21,7 +21,6 @@ import { useCurrentUser } from "@/hooks/use-current-user";
 import { ThemeToggle } from "./theme-toggle";
 import { Dialog } from "./dialog";
 import { product } from "@/config/product";
-import { publicEnvironment } from "@/config/environment";
 
 const navigation = [
   { label: "Overview", href: "/", icon: LayoutDashboard },
@@ -110,15 +109,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
         <Navigation items={items} pathname={pathname} />
         <div className="absolute inset-x-3 bottom-4 rounded-lg border border-subtle bg-surface-inset p-3">
-          {publicEnvironment.environmentLabel && (
-            <div className="flex items-center gap-2 text-xs font-medium">
-              <span className="h-2 w-2 rounded-full bg-success" />
-              {publicEnvironment.environmentLabel}
-            </div>
-          )}
-          <p className="mt-1 truncate text-xs text-muted-foreground">
-            {user?.organization.name}
-          </p>
+          <div className="flex items-center gap-2 text-xs font-medium">
+            <span className="h-2 w-2 rounded-full bg-success" />
+            Workspace
+          </div>
         </div>
       </aside>
       {mobileOpen && (

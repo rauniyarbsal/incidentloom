@@ -21,7 +21,7 @@ export function createPublicEnvironment(input: PublicEnvironmentInput) {
       appEnv === "development"
         ? "Local development"
         : appEnv === "demo"
-          ? "Portfolio Demo"
+          ? "Demo Workspace"
           : null,
     showDemoEmail:
       appEnv === "demo" && input.showDemoEmail?.toLowerCase() === "true",
@@ -41,6 +41,3 @@ export const publicEnvironment = createPublicEnvironment({
   showDemoNotice: process.env.NEXT_PUBLIC_SHOW_DEMO_NOTICE,
   allowDemoAiGeneration: process.env.NEXT_PUBLIC_DEMO_ALLOW_AI_GENERATION,
 });
-
-export const PUBLIC_DEMO_WARNING =
-  "IncidentLoom is a portfolio reference implementation using synthetic data. Do not enter confidential, proprietary, credential, or production incident information.";

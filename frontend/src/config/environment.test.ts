@@ -11,7 +11,7 @@ describe("public environment policy", () => {
 
   test("demo defaults to the synthetic-data warning and hides the email", () => {
     const value = createPublicEnvironment({ appEnv: "demo" });
-    expect(value.environmentLabel).toBe("Portfolio Demo");
+    expect(value.environmentLabel).toBe("Demo Workspace");
     expect(value.showDemoNotice).toBe(true);
     expect(value.showDemoEmail).toBe(false);
     expect(value.allowDemoAiGeneration).toBe(false);

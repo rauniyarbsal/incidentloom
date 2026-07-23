@@ -6,7 +6,6 @@ import { FormEvent, useEffect, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { product } from "@/config/product";
 import {
-  PUBLIC_DEMO_WARNING,
   type PublicEnvironment,
   publicEnvironment,
 } from "@/config/environment";
@@ -46,7 +45,7 @@ export default function LoginPage() {
           </span>
           <span className="font-semibold">{product.name}</span>
         </div>
-        <div className="relative max-w-xl">
+        <div className="relative my-auto max-w-xl">
           <p className="text-sm font-medium text-information">
             {product.tagline}
           </p>
@@ -57,11 +56,6 @@ export default function LoginPage() {
             {product.description}
           </p>
         </div>
-        {publicEnvironment.environmentLabel && (
-          <p className="relative text-xs text-brand-panel-muted">
-            Identity foundation · {publicEnvironment.environmentLabel}
-          </p>
-        )}
       </section>
       <section className="flex items-center justify-center bg-surface-inset/35 p-6 sm:p-12">
         <div className="w-full max-w-md">
@@ -134,11 +128,6 @@ export function LoginEnvironmentNotices({
 }) {
   return (
     <>
-      {environment.showDemoNotice && (
-        <div role="note" className="alert-warning mt-7 p-3 text-xs leading-5">
-          {PUBLIC_DEMO_WARNING}
-        </div>
-      )}
       {environment.isDevelopment && (
         <div className="mt-7 rounded-lg border bg-muted/40 p-3 text-xs leading-5 text-muted-foreground">
           <span className="font-medium text-foreground">Local account:</span>{" "}
