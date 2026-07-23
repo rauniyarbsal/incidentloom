@@ -202,19 +202,23 @@ async def test_qdrant_creates_collection_and_uses_stable_point_ids() -> None:
         {"field_name": "organization_id", "field_schema": "keyword"},
         {"field_name": "entity_id", "field_schema": "keyword"},
     ]
-    assert deletes == [
-        {
-            "filter": {
-                "must": [
-                    {
-                        "key": "organization_id",
-                        "match": {"value": str(source.organization_id)},
-                    },
-                    {"key": "entity_id", "match": {"value": str(source.entity_id)}},
-                ]
+    assert (
+        deletes
+        == [
+            {
+                "filter": {
+                    "must": [
+                        {
+                            "key": "organization_id",
+                            "match": {"value": str(source.organization_id)},
+                        },
+                        {"key": "entity_id", "match": {"value": str(source.entity_id)}},
+                    ]
+                }
             }
-        }
-    ] * 2
+        ]
+        * 2
+    )
     assert any(path == "/collections/runbooks" for _, path, _ in requests)
 
 
