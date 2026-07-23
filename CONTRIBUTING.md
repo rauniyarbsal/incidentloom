@@ -1,20 +1,70 @@
 # Contributing to IncidentLoom
 
-IncidentLoom is a reference implementation. Keep changes incident-investigation focused, tenant-safe, Docker-first, and explicit about what is implemented versus designed.
+Start with the [README](README.md) for the system overview and
+[Architecture](docs/ARCHITECTURE.md) for component boundaries. This document defines the
+engineering workflow and review expectations.
 
-## Development contract
+## Before opening a change
 
-1. Preserve the domain/application/repository/interface boundaries documented in `docs/ARCHITECTURE.md`.
-2. Keep FastAPI routes thin and organization scope explicit in persistence queries.
-3. Use the transactional outbox for asynchronous side effects.
-4. Treat PostgreSQL as authoritative and Qdrant as a rebuildable projection.
-5. Treat retrieved operational text and AI output as untrusted. Preserve citations, warnings, and human acceptance.
-6. Do not rename the `signalops` Python namespace, `SIGNALOPS_` environment prefix, migration revisions, or existing infrastructure identifiers without a compatibility plan.
+- Use an issue for reproducible defects, architecture questions, or proposals that need agreement
+  before implementation.
+- Keep each pull request focused on one problem and avoid unrelated cleanup.
+- Never commit secrets, credentials, or real incident evidence.
 
-Run `make test`, `make lint`, `make typecheck`, and the relevant production/demo verification commands before handing off a change. Never commit secrets or real incident evidence.
+## Engineering boundaries
 
-## Hydration-warning troubleshooting
+1. Preserve the domain, application, infrastructure, and interface boundaries documented in
+   [Architecture](docs/ARCHITECTURE.md).
+2. Keep FastAPI routes thin. Transport validation belongs in interface schemas; business rules
+   belong in application or domain code.
+3. Keep persistence in repositories and make organization scope explicit in every tenant-owned
+   query.
+4. Commit authoritative writes and outbox events in the same PostgreSQL transaction. Asynchronous
+   handlers must remain idempotent.
+5. Treat Qdrant as a rebuildable projection and hydrate authorized results from PostgreSQL.
+6. Treat retrieved operational text and generated output as untrusted. Preserve source validation,
+   citations, uncertainty, and explicit human acceptance.
+7. Do not rename the `signalops` package, `SIGNALOPS_` environment prefix, migration revisions, or
+   deployed infrastructure identifiers without a compatibility plan.
 
-If React reports attributes such as `bis_register` or `__processed_*` on otherwise deterministic markup, first search the repository for the exact attribute and reproduce in a clean browser profile with extensions disabled. These attributes are not emitted by IncidentLoom; the Phase 13 investigation reproduced no mismatch in a clean controlled browser and identified browser-extension DOM mutation as the cause. Do not add hydration suppression to application subtrees to conceal extension mutations. The root `<html suppressHydrationWarning>` is intentionally limited to the element that `next-themes` updates before hydration.
+## Development workflow
 
-Locale-formatted dates render only after authenticated client queries resolve. Browser APIs are used inside effects or event handlers, and neither random values nor time-dependent values are part of the server/client initial markup.
+1. Follow the local setup in the [README](README.md#local-development).
+2. Add or update tests with the implementation.
+3. Include an Alembic migration for schema changes and verify both upgrade behavior and seed
+   idempotency.
+4. Update API or operating documentation when contracts, configuration, or failure behavior
+   change.
+5. Run the relevant quality gates before requesting review.
+
+## Quality gates
+
+```bash
+make test
+make lint
+make typecheck
+```
+
+For container or deployment changes, also run:
+
+```bash
+make build-prod
+make smoke-prod
+```
+
+## Pull request expectations
+
+A pull request should:
+
+- explain the problem, approach, and relevant tradeoffs;
+- identify tests and verification performed;
+- call out migrations, configuration changes, and compatibility concerns;
+- keep generated files and unrelated formatting changes out of the diff.
+
+## Frontend hydration
+
+Do not suppress hydration warnings to conceal nondeterministic markup or browser-extension
+mutations. Reproduce unexpected attributes in a clean browser profile before changing application
+code. The root `suppressHydrationWarning` is limited to the element updated by `next-themes`;
+browser APIs belong in effects or event handlers, and locale-formatted values should render after
+client data resolves.
