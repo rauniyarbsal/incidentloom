@@ -39,7 +39,7 @@ Frontend requests use `credentials: include`. A readable CSRF bootstrap endpoint
 
 ## Required backend demo configuration
 
-Use `SIGNALOPS_ENVIRONMENT=demo`, `SIGNALOPS_DEMO_MODE=true`, an unpredictable signing secret, secure `SameSite=None` cookies, exact HTTPS CORS origins, managed datastore URLs, `SIGNALOPS_DEMO_USER_ROLE=responder`, backend-only demo password/reset secrets, recognized reset guard `incidentloom-public-demo-v1`, the exact demo database name, a real embedding provider, and `SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false`. Keep `SIGNALOPS_PUBLIC_SIGNUP_ENABLED=false`.
+Use `SIGNALOPS_ENVIRONMENT=demo`, `SIGNALOPS_DEMO_MODE=true`, an unpredictable signing secret, secure `SameSite=None` cookies, exact HTTPS CORS origins, managed datastore URLs, `SIGNALOPS_DEMO_USER_ROLE=responder`, backend-only demo password/reset secrets, recognized reset guard `incidentloom-public-demo-v1`, the exact demo database name, a real embedding provider (such as `SIGNALOPS_EMBEDDING_PROVIDER=gemini` with `SIGNALOPS_EMBEDDING_GEMINI_MODEL=gemini-embedding-2`, `SIGNALOPS_EMBEDDING_DIMENSIONS=768`, an accurate `SIGNALOPS_EMBEDDING_VERSION`, and `SIGNALOPS_EMBEDDING_GEMINI_API_KEY`), and `SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false`. Keep `SIGNALOPS_PUBLIC_SIGNUP_ENABLED=false`.
 
 Run `make deploy-check` before provisioning. It is read-only and rejects missing/unsafe deployed configuration. Use `make provision-demo` once, then configure the worker and daily reset. `make verify-demo-deployment` checks both deployed URLs, authentication, canonical content, retrieval, accepted artifact, admin denial, and absent signup without creating data.
 

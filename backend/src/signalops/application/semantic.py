@@ -62,7 +62,7 @@ class SemanticIndexingService:
         await self._repository.mark_indexing(document, content_hash, self._embeddings.version)
         try:
             chunks = self._chunk(normalized)
-            vectors = await self._embeddings.embed(chunks)
+            vectors = await self._embeddings.embed_documents(chunks)
             if len(vectors) != len(chunks):
                 raise RuntimeError("Embedding provider returned an unexpected vector count")
             await self._vector_store.replace_entity(

@@ -13,7 +13,7 @@ from signalops.domain.search import (
 from signalops.domain.semantic import SemanticDocument, SemanticEntityType
 
 logger = structlog.get_logger()
-FILTERABLE_PAYLOAD_FIELDS = ("organization_id", "entity_id")
+FILTERABLE_PAYLOAD_FIELDS = ("organization_id", "entity_id", "embedding_version")
 
 
 class QdrantVectorStore:
@@ -24,8 +24,10 @@ class QdrantVectorStore:
         timeout_seconds: float = 10,
         transport: httpx.AsyncBaseTransport | None = None,
         api_key: str | None = None,
+        embedding_version: str | None = None,
     ) -> None:
         self._dimensions = dimensions
+        self._embedding_version = embedding_version
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
             timeout=timeout_seconds,
@@ -43,7 +45,10 @@ class QdrantVectorStore:
                 f"/collections/{collection}",
                 json={"vectors": {"size": self._dimensions, "distance": "Cosine"}},
             )
-        response.raise_for_status()
+            _raise_for_status_with_response_body(response)
+        else:
+            _raise_for_status_with_response_body(response)
+            _validate_collection_dimensions(collection, response.json(), self._dimensions)
         await self._ensure_payload_indexes(collection)
         self._ensured.add(collection)
 
@@ -120,21 +125,29 @@ class QdrantVectorStore:
         limit: int,
     ) -> list[SemanticSearchCandidate]:
         entity_types = [_entity_type(result_type)] if result_type else list(SemanticEntityType)
+        if len(vector) != self._dimensions:
+            raise SemanticRetrievalUnavailableError("Query vector dimensions do not match store")
         candidates: list[SemanticSearchCandidate] = []
+        must_filters: list[dict[str, object]] = [
+            {
+                "key": "organization_id",
+                "match": {"value": str(organization_id)},
+            }
+        ]
+        if self._embedding_version is not None:
+            must_filters.append(
+                {
+                    "key": "embedding_version",
+                    "match": {"value": self._embedding_version},
+                }
+            )
         try:
             for entity_type in entity_types:
                 response = await self._client.post(
                     f"/collections/{entity_type.collection}/points/search",
                     json={
                         "vector": vector,
-                        "filter": {
-                            "must": [
-                                {
-                                    "key": "organization_id",
-                                    "match": {"value": str(organization_id)},
-                                }
-                            ]
-                        },
+                        "filter": {"must": must_filters},
                         "limit": limit,
                         "with_payload": True,
                     },
@@ -142,6 +155,13 @@ class QdrantVectorStore:
                 response.raise_for_status()
                 for point in response.json().get("result", []):
                     payload = point.get("payload") or {}
+                    point_version = payload.get("embedding_version")
+                    if (
+                        self._embedding_version is not None
+                        and point_version is not None
+                        and point_version != self._embedding_version
+                    ):
+                        continue
                     entity_id = payload.get("entity_id")
                     if not entity_id:
                         continue
@@ -203,6 +223,30 @@ def _result_type(entity_type: SemanticEntityType) -> SearchResultType:
         SemanticEntityType.INCIDENT: SearchResultType.INCIDENT,
         SemanticEntityType.SERVICE: SearchResultType.SERVICE,
     }[entity_type]
+
+
+def _validate_collection_dimensions(
+    collection: str, payload: object, expected_dimensions: int
+) -> None:
+    if not isinstance(payload, dict):
+        return
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return
+    config = result.get("config")
+    if not isinstance(config, dict):
+        return
+    params = config.get("params")
+    if not isinstance(params, dict):
+        return
+    vectors = params.get("vectors")
+    if isinstance(vectors, dict) and "size" in vectors:
+        actual = int(vectors["size"])
+        if actual != expected_dimensions:
+            raise ValueError(
+                f"Qdrant collection '{collection}' vector size {actual} does not match "
+                f"configured embedding dimensions {expected_dimensions}"
+            )
 
 
 def _raise_for_status_with_response_body(response: httpx.Response) -> None:

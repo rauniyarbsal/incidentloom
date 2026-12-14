@@ -24,9 +24,13 @@ from signalops.application.service_catalog import ServiceCatalogService
 from signalops.domain.identity import AuthenticationError, AuthorizationError, CsrfError, Principal
 from signalops.infrastructure.ai_providers import OpenAICompatibleProvider, create_ai_provider
 from signalops.infrastructure.database.session import engine, get_session
-from signalops.infrastructure.embeddings import OpenAIEmbeddingProvider, create_embedding_provider
+from signalops.infrastructure.embeddings import (
+    GeminiEmbeddingProvider,
+    OpenAIEmbeddingProvider,
+    create_embedding_provider,
+)
 from signalops.infrastructure.qdrant import QdrantVectorStore
-from signalops.infrastructure.rate_limits import DemoRateLimiter
+from signalops.infrastructure.rate_limits import DemoRateLimiter, RedisSemanticSearchQuota
 from signalops.infrastructure.repositories.ai import SqlAlchemyAIRepository
 from signalops.infrastructure.repositories.identity import SqlAlchemyIdentityRepository
 from signalops.infrastructure.repositories.incident import SqlAlchemyIncidentRepository
@@ -205,18 +209,26 @@ KnowledgeServiceDependency = Annotated[KnowledgeService, Depends(get_knowledge_s
 
 async def get_search_service(session: SessionDependency) -> AsyncIterator[SearchService]:
     settings = get_settings()
-    embeddings = create_embedding_provider(settings)
+    redis = get_redis_client()
+    embeddings = create_embedding_provider(settings, redis=redis, max_retries=0)
     semantic_store = QdrantVectorStore(
         str(settings.qdrant_url),
         embeddings.dimensions,
         settings.dependency_timeout_seconds,
         api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
+        embedding_version=embeddings.version,
     )
+    semantic_quota = RedisSemanticSearchQuota(redis, settings)
     try:
-        yield SearchService(SqlAlchemySearchRepository(session), embeddings, semantic_store)
+        yield SearchService(
+            SqlAlchemySearchRepository(session),
+            embeddings,
+            semantic_store,
+            semantic_quota=semantic_quota,
+        )
     finally:
         await semantic_store.aclose()
-        if isinstance(embeddings, OpenAIEmbeddingProvider):
+        if isinstance(embeddings, OpenAIEmbeddingProvider | GeminiEmbeddingProvider):
             await embeddings.aclose()
 
 

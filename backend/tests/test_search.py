@@ -19,7 +19,9 @@ from signalops.domain.search import (
     SearchResultType,
     SemanticRetrievalUnavailableError,
     SemanticSearchCandidate,
+    SemanticSearchQuotaExceededError,
 )
+from signalops.domain.semantic import EmbeddingProviderUnavailableError, EmbeddingQuotaExceededError
 from signalops.infrastructure.qdrant import QdrantVectorStore
 from signalops.interfaces.api.dependencies import get_current_principal, get_search_service
 from signalops.interfaces.api.main import app
@@ -130,8 +132,23 @@ class FakeEmbeddings:
     dimensions = 2
     version = "test-v1"
 
+    def __init__(self) -> None:
+        self.query_calls: list[str] = []
+        self.document_calls: list[list[str]] = []
+
     async def embed(self, texts: list[str]) -> list[list[float]]:
         return [[0.4, 0.6] for _ in texts]
+
+    async def embed_documents(
+        self, texts: list[str], *, title: str | None = None
+    ) -> list[list[float]]:
+        del title
+        self.document_calls.append(texts)
+        return [[0.4, 0.6] for _ in texts]
+
+    async def embed_query(self, text: str) -> list[float]:
+        self.query_calls.append(text)
+        return [0.4, 0.6]
 
 
 class FakeSemanticStore:
@@ -330,7 +347,8 @@ async def test_semantic_search_hydrates_results_and_applies_org_type_and_visibil
     stale = SemanticSearchCandidate(uuid4(), SearchResultType.RUNBOOK, 0.99)
     store = FakeSemanticStore([stale, *candidates])
     repository = InMemorySearchRepository(records)
-    search = SearchService(repository, FakeEmbeddings(), store)
+    embeddings = FakeEmbeddings()
+    search = SearchService(repository, embeddings, store)
 
     items, total, mode = await search.search(
         principal(org, Role.VIEWER),
@@ -345,6 +363,8 @@ async def test_semantic_search_hydrates_results_and_applies_org_type_and_visibil
     )
 
     assert mode == RetrievalMode.SEMANTIC
+    assert embeddings.query_calls == ["authentication timeout"]
+    assert embeddings.document_calls == []
     assert store.organization_id == org
     assert total == len(records) - 1  # draft runbook is hidden; stale point is discarded
     assert {item.type for item in items} >= {
@@ -518,3 +538,104 @@ async def test_semantic_route_returns_clear_503_without_fallback(client: AsyncCl
         app.dependency_overrides.clear()
     assert response.status_code == 503
     assert response.json()["code"] == "semantic_search_unavailable"
+
+
+async def test_semantic_quota_exhaustion_falls_back_or_returns_429(client: AsyncClient) -> None:
+    org = uuid4()
+    records, _incident_id, _service_id = fixtures(org)
+
+    class ExhaustedQuota:
+        async def consume(self, _organization_id: UUID, _user_id: UUID) -> None:
+            raise SemanticSearchQuotaExceededError(
+                "Semantic search minute rate limit exceeded.", retry_after_seconds=42.0
+            )
+
+    search = SearchService(
+        InMemorySearchRepository(records),
+        FakeEmbeddings(),
+        FakeSemanticStore([]),
+        semantic_quota=ExhaustedQuota(),
+    )
+    items, _, mode = await search.search(
+        principal(org),
+        query="rollback",
+        mode=SearchMode.SEMANTIC,
+        fallback=True,
+        result_type=None,
+        service_id=None,
+        incident_id=None,
+        status=None,
+        offset=0,
+        limit=25,
+    )
+    assert items and mode == RetrievalMode.KEYWORD_FALLBACK
+
+    kw_items, _, kw_mode = await search.search(
+        principal(org),
+        query="rollback",
+        mode=SearchMode.KEYWORD,
+        result_type=None,
+        service_id=None,
+        incident_id=None,
+        status=None,
+        offset=0,
+        limit=25,
+    )
+    assert kw_items and kw_mode == RetrievalMode.KEYWORD
+
+    app.dependency_overrides[get_current_principal] = lambda: principal(org)
+    app.dependency_overrides[get_search_service] = lambda: search
+    try:
+        limited = await client.get("/api/v1/search?q=rollback&mode=semantic&fallback=false")
+    finally:
+        app.dependency_overrides.clear()
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "rate_limit_exceeded"
+    assert limited.headers["retry-after"] == "42"
+
+
+async def test_provider_budget_failure_preserves_keyword_fallback(client: AsyncClient) -> None:
+    org = uuid4()
+    records, _incident_id, _service_id = fixtures(org)
+
+    class FailingEmbeddings(FakeEmbeddings):
+        async def embed_query(self, text: str) -> list[float]:
+            del text
+            raise EmbeddingProviderUnavailableError("Budget check unavailable")
+
+    class BudgetExceededEmbeddings(FakeEmbeddings):
+        async def embed_query(self, text: str) -> list[float]:
+            del text
+            raise EmbeddingQuotaExceededError("Daily budget exhausted", retry_after_seconds=120.0)
+
+    search = SearchService(
+        InMemorySearchRepository(records),
+        FailingEmbeddings(),
+        FakeSemanticStore([]),
+    )
+    items, _, mode = await search.search(
+        principal(org),
+        query="rollback",
+        mode=SearchMode.SEMANTIC,
+        fallback=True,
+        result_type=None,
+        service_id=None,
+        incident_id=None,
+        status=None,
+        offset=0,
+        limit=25,
+    )
+    assert items and mode == RetrievalMode.KEYWORD_FALLBACK
+
+    app.dependency_overrides[get_current_principal] = lambda: principal(org)
+    app.dependency_overrides[get_search_service] = lambda: SearchService(
+        InMemorySearchRepository(records),
+        BudgetExceededEmbeddings(),
+        FakeSemanticStore([]),
+    )
+    try:
+        limited = await client.get("/api/v1/search?q=rollback&mode=semantic&fallback=false")
+    finally:
+        app.dependency_overrides.clear()
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "120"

@@ -21,6 +21,16 @@ class EmbeddingProvider(Protocol):
 
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
 
+    async def embed_documents(
+        self, texts: list[str], *, title: str | None = None
+    ) -> list[list[float]]: ...
+
+    async def embed_query(self, text: str) -> list[float]: ...
+
+
+class EmbeddingBudgetGuard(Protocol):
+    async def authorize(self, *, estimated_tokens: int, request_count: int = 1) -> None: ...
+
 
 class SemanticVectorStore(Protocol):
     async def replace_entity(

@@ -53,7 +53,7 @@ Queue delivery is at least once. Idempotent handlers, database uniqueness constr
 
 Use one versioned collection per embedding model/dimension, such as `incident_evidence_v1`, rather than per-tenant collections. Each point has a deterministic ID derived from evidence ID, chunk ordinal, and embedding version. Payload includes `organization_id`, `incident_id`, `service_ids`, `document_type`, `occurred_at`, sensitivity classification, content hash, and database reference.
 
-Only sanitized, bounded chunks are embedded. Query filters always include organization and permitted document types; service/time filters are optional. Re-embedding writes a new collection and switches an application-level alias after validation, enabling rollback. A reconciliation job compares content hashes and removes or repairs orphaned points.
+Only sanitized, bounded chunks are embedded. Document indexing and search queries invoke explicit `embed_documents` and `embed_query` operations so asymmetric retrieval formatting and normalization stay consistent with the configured `SIGNALOPS_EMBEDDING_VERSION` and vector dimensions. `ensure_collection()` validates that existing Qdrant collections match the configured `SIGNALOPS_EMBEDDING_DIMENSIONS` and provisions keyword payload indexes (`organization_id`, `entity_id`, `embedding_version`) before upserts occur. Query filters always include `organization_id` and active `embedding_version` alongside permitted document types; service/time filters are optional. Re-embedding writes a new collection and switches an application-level alias after validation, enabling rollback. A reconciliation job compares content hashes and removes or repairs orphaned points.
 
 ## Consistency model
 

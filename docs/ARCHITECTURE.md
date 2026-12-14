@@ -80,7 +80,33 @@ Pydantic request/response objects do not become domain models. SQLAlchemy models
 
 ## AI and retrieval design
 
-The provider port exposes narrow capabilities such as `stream_text` and `embed`; it does not leak vendor SDK types. Prompt templates are versioned, tested assets. A retrieval policy limits organizations, document types, result count, token budget, and minimum relevance. Every presented citation references an immutable evidence/timeline identifier and is validated before display.
+The provider ports expose narrow capabilities such as `stream_text`, `embed_documents`, and `embed_query`; they do not leak vendor SDK types. Prompt templates are versioned, tested assets. A retrieval policy limits organizations, document types, result count, token budget, and minimum relevance. Every presented citation references an immutable evidence/timeline identifier and is validated before display.
+
+```mermaid
+flowchart TB
+  subgraph Indexing["Document indexing"]
+    direction TB
+    R["Incident records<br/>(transactional outbox)"] --> I["Indexing service"]
+  end
+
+  subgraph Retrieval["Semantic search"]
+    direction TB
+    Req["Search query<br/>(authorized request)"] --> S["Search service"]
+  end
+
+  E["Embedding provider<br/>(vectors · usage controls)"]
+  Q[("Qdrant<br/>Version-checked vectors")]
+  P[("PostgreSQL<br/>Hydration and RBAC")]
+  Out(["Authorized results"])
+
+  I -->|"Document vectors"| E
+  I -->|"Store vectors"| Q
+  S -->|"Query vector"| E
+  S -->|"Similarity search"| Q
+  Q -->|"Candidate IDs"| P
+  S -.->|"Keyword fallback<br/>(when enabled)"| P
+  P --> Out
+```
 
 Provider input passes through redaction and size controls. Prompts treat retrieved content as untrusted data to mitigate prompt injection. No provider receives credentials, performs application authorization, writes incident state, or invokes operational tools. Evaluation includes retrieval relevance, citation validity, unsupported-claim rate, latency, cost, and regression fixtures.
 

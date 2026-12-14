@@ -31,8 +31,10 @@ class SemanticAIRetriever(AIRetriever):
             ]
             if value
         )
+        if not query.strip():
+            return []
         try:
-            vector = (await self._embeddings.embed([query]))[0]
+            vector = await self._embeddings.embed_query(query)
             candidates = await self._store.search(
                 organization_id, vector, result_type=None, limit=50
             )

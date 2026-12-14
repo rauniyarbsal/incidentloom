@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 from uuid import uuid4
 
 import pytest
 
 from signalops.domain.identity import AuthorizationError, Principal, Role
+from signalops.domain.search import (
+    SemanticRetrievalUnavailableError,
+    SemanticSearchQuotaExceededError,
+)
+from signalops.domain.semantic import EmbeddingProviderUnavailableError, EmbeddingQuotaExceededError
 from signalops.infrastructure.rate_limits import (
     DemoRateLimiter,
     RateLimitExceeded,
     RateLimitUnavailable,
+    RedisEmbeddingBudgetGuard,
+    RedisSemanticSearchQuota,
 )
 from signalops.infrastructure.settings import Settings
 from signalops.interfaces import remote_demo_reset
@@ -78,16 +86,67 @@ def test_remote_reset_rejects_bad_scheduler_authorization(
 class FakeRedis:
     def __init__(self) -> None:
         self.value = 0
+        self.counts: dict[str, int] = {}
+        self.expiries: dict[str, int] = {}
 
     async def get(self, _key: str) -> int:
         return self.value
 
-    async def incr(self, _key: str) -> int:
+    async def incr(self, key: str) -> int:
         self.value += 1
-        return self.value
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key]
 
-    async def expire(self, _key: str, _seconds: int) -> bool:
+    async def incrby(self, key: str, amount: int) -> int:
+        self.counts[key] = self.counts.get(key, 0) + amount
+        return self.counts[key]
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        self.expiries[key] = seconds
         return True
+
+    async def eval(self, _script: str, numkeys: int, *args: object) -> list[int]:
+        if numkeys == 2:
+            m_key, d_key = str(args[0]), str(args[1])
+            m_limit, d_limit = int(str(args[2])), int(str(args[3]))
+            m_ttl, d_ttl = int(str(args[4])), int(str(args[5]))
+            if self.counts.get(m_key, 0) + 1 > m_limit:
+                return [0, 1]
+            if self.counts.get(d_key, 0) + 1 > d_limit:
+                return [0, 2]
+            self.counts[m_key] = self.counts.get(m_key, 0) + 1
+            if self.counts[m_key] == 1:
+                self.expiries[m_key] = m_ttl
+            self.counts[d_key] = self.counts.get(d_key, 0) + 1
+            if self.counts[d_key] == 1:
+                self.expiries[d_key] = d_ttl
+            return [1, 0]
+        if numkeys == 3:
+            rpd_key, rpm_key, tpm_key = str(args[0]), str(args[1]), str(args[2])
+            rpd_limit, rpm_limit, tpm_limit = (
+                int(str(args[3])),
+                int(str(args[4])),
+                int(str(args[5])),
+            )
+            reqs, tokens = int(str(args[6])), int(str(args[7]))
+            rpd_ttl, min_ttl = int(str(args[8])), int(str(args[9]))
+            if self.counts.get(rpd_key, 0) + reqs > rpd_limit:
+                return [0, 1]
+            if self.counts.get(rpm_key, 0) + reqs > rpm_limit:
+                return [0, 2]
+            if self.counts.get(tpm_key, 0) + tokens > tpm_limit:
+                return [0, 3]
+            self.counts[rpd_key] = self.counts.get(rpd_key, 0) + reqs
+            if self.counts[rpd_key] <= reqs:
+                self.expiries[rpd_key] = rpd_ttl
+            self.counts[rpm_key] = self.counts.get(rpm_key, 0) + reqs
+            if self.counts[rpm_key] <= reqs:
+                self.expiries[rpm_key] = min_ttl
+            self.counts[tpm_key] = self.counts.get(tpm_key, 0) + tokens
+            if self.counts[tpm_key] <= tokens:
+                self.expiries[tpm_key] = min_ttl
+            return [1, 0]
+        raise AssertionError(f"Unexpected numkeys={numkeys}")
 
 
 async def test_demo_rate_limit_is_bounded() -> None:
@@ -106,3 +165,56 @@ async def test_demo_rate_limit_fails_closed_when_redis_is_unavailable() -> None:
     limiter = DemoRateLimiter(FailingRedis(), demo_settings())  # type: ignore[arg-type]
     with pytest.raises(RateLimitUnavailable):
         await limiter.ensure_available("login-failure", "demo-user", 1)
+
+
+async def test_semantic_search_quota_and_provider_budget_fail_closed() -> None:
+    redis = FakeRedis()
+    settings = demo_settings(rate_limit_semantic_search=1, rate_limit_semantic_search_daily=2)
+    quota = RedisSemanticSearchQuota(redis, settings)  # type: ignore[arg-type]
+    org, user = uuid4(), uuid4()
+    await quota.consume(org, user)
+    with pytest.raises(SemanticSearchQuotaExceededError, match="minute"):
+        await quota.consume(org, user)
+    # Rejected minute burst must not consume daily quota
+    day_counts = [v for k, v in redis.counts.items() if ":d:" in k]
+    assert day_counts == [1]
+
+    daily_settings = demo_settings(
+        rate_limit_semantic_search=10, rate_limit_semantic_search_daily=1
+    )
+    daily_quota = RedisSemanticSearchQuota(FakeRedis(), daily_settings)  # type: ignore[arg-type]
+    await daily_quota.consume(org, user)
+    with pytest.raises(SemanticSearchQuotaExceededError, match="daily"):
+        await daily_quota.consume(org, user)
+
+    budget_redis = FakeRedis()
+    budget = RedisEmbeddingBudgetGuard(
+        budget_redis,  # type: ignore[arg-type]
+        provider="gemini",
+        rpm_limit=2,
+        tpm_limit=200,
+        rpd_limit=5,
+    )
+    outcomes = await asyncio.gather(
+        *(budget.authorize(estimated_tokens=50, request_count=1) for _ in range(5)),
+        return_exceptions=True,
+    )
+    assert sum(1 for item in outcomes if item is None) == 2
+    assert sum(1 for item in outcomes if isinstance(item, EmbeddingQuotaExceededError)) == 3
+    rpd_counts = [v for k, v in budget_redis.counts.items() if ":rpd:" in k]
+    assert rpd_counts == [2]
+
+    class BrokenRedis(FakeRedis):
+        async def eval(self, _script: str, _numkeys: int, *_args: object) -> list[int]:
+            raise ConnectionError("redis down")
+
+    with pytest.raises(SemanticRetrievalUnavailableError):
+        await RedisSemanticSearchQuota(BrokenRedis(), settings).consume(org, user)  # type: ignore[arg-type]
+    with pytest.raises(EmbeddingProviderUnavailableError):
+        await RedisEmbeddingBudgetGuard(
+            BrokenRedis(),  # type: ignore[arg-type]
+            provider="gemini",
+            rpm_limit=10,
+            tpm_limit=1000,
+            rpd_limit=100,
+        ).authorize(estimated_tokens=10)

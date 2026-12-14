@@ -56,3 +56,11 @@ class InvalidSearchError(Exception):
 
 class SemanticRetrievalUnavailableError(Exception):
     """The semantic projection or embedding provider is unavailable."""
+
+
+class SemanticSearchQuotaExceededError(SemanticRetrievalUnavailableError):
+    """The caller or provider semantic search quota was exceeded."""
+
+    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds

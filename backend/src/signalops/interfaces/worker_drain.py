@@ -14,13 +14,16 @@ async def drain(max_batches: int = 200) -> None:
     configure_logging(settings.log_level)
     runtime = WorkerRuntime(settings)
     processed = 0
-    for _ in range(max_batches):
-        count = await runtime._poll_once()
-        processed += count
-        if count == 0:
-            structlog.get_logger().info("worker_drain_complete", events_processed=processed)
-            return
-    raise RuntimeError("Worker drain exceeded its bounded batch count")
+    try:
+        for _ in range(max_batches):
+            count = await runtime._poll_once()
+            processed += count
+            if count == 0:
+                structlog.get_logger().info("worker_drain_complete", events_processed=processed)
+                return
+        raise RuntimeError("Worker drain exceeded its bounded batch count")
+    finally:
+        await runtime.aclose()
 
 
 if __name__ == "__main__":

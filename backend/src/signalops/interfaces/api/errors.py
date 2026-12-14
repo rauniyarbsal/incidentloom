@@ -14,7 +14,11 @@ from signalops.domain.incident import (
 )
 from signalops.domain.knowledge import KnowledgeConflictError, KnowledgeNotFoundError
 from signalops.domain.outbox import OutboxConflictError, OutboxNotFoundError
-from signalops.domain.search import InvalidSearchError, SemanticRetrievalUnavailableError
+from signalops.domain.search import (
+    InvalidSearchError,
+    SemanticRetrievalUnavailableError,
+    SemanticSearchQuotaExceededError,
+)
 from signalops.domain.semantic import SemanticIndexConflictError, SemanticIndexNotFoundError
 from signalops.domain.service_catalog import CatalogConflictError, CatalogNotFoundError
 from signalops.infrastructure.rate_limits import RateLimitExceeded, RateLimitUnavailable
@@ -61,6 +65,15 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AIConflictError)
     async def ai_conflict(request: Request, exc: AIConflictError) -> JSONResponse:
         return _problem(request, 409, "AI generation conflict", str(exc), "conflict")
+
+    @app.exception_handler(SemanticSearchQuotaExceededError)
+    async def semantic_search_quota_exceeded(
+        request: Request, exc: SemanticSearchQuotaExceededError
+    ) -> JSONResponse:
+        response = _problem(request, 429, "Rate limit exceeded", str(exc), "rate_limit_exceeded")
+        retry_after = max(1, int(round(exc.retry_after_seconds or 60)))
+        response.headers["Retry-After"] = str(retry_after)
+        return response
 
     @app.exception_handler(SemanticRetrievalUnavailableError)
     async def semantic_search_unavailable(

@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     rate_limit_login_failures: int = Field(default=8, ge=1, le=100)
     rate_limit_mutations: int = Field(default=30, ge=1, le=500)
     rate_limit_search: int = Field(default=120, ge=1, le=1000)
+    rate_limit_semantic_search: int = Field(default=15, ge=1, le=1000)
+    rate_limit_semantic_search_daily: int = Field(default=200, ge=1, le=100_000)
     rate_limit_ai: int = Field(default=3, ge=1, le=50)
     rate_limit_window_seconds: int = Field(default=60, ge=10, le=3600)
     outbox_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=60)
@@ -67,12 +69,22 @@ class Settings(BaseSettings):
     outbox_max_attempts: int = Field(default=5, ge=1, le=20)
     outbox_lease_seconds: int = Field(default=60, ge=5, le=3600)
     outbox_base_backoff_seconds: float = Field(default=2.0, ge=0.1, le=300)
-    embedding_provider: Literal["deterministic", "openai"] = "deterministic"
+    embedding_provider: Literal["deterministic", "openai", "gemini"] = "deterministic"
     embedding_version: str = "deterministic-v1"
     embedding_dimensions: int = Field(default=256, ge=8, le=4096)
-    embedding_openai_api_key: str | None = None
+    embedding_openai_api_key: SecretStr | None = None
     embedding_openai_model: str = "text-embedding-3-small"
     embedding_openai_base_url: str = "https://api.openai.com/v1"
+    embedding_gemini_api_key: SecretStr | None = None
+    embedding_gemini_model: str = "gemini-embedding-2"
+    embedding_gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    embedding_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
+    embedding_gemini_max_batch_size: int = Field(default=25, ge=1, le=100)
+    embedding_gemini_max_input_chars: int = Field(default=16_000, ge=500, le=64_000)
+    embedding_gemini_max_concurrency: int = Field(default=4, ge=1, le=20)
+    embedding_gemini_rpm_limit: int = Field(default=60, ge=1, le=1000)
+    embedding_gemini_tpm_limit: int = Field(default=24_000, ge=1000, le=1_000_000)
+    embedding_gemini_rpd_limit: int = Field(default=800, ge=1, le=100_000)
     semantic_chunk_characters: int = Field(default=1800, ge=200, le=12000)
     semantic_qdrant_timeout_seconds: float = Field(default=10, ge=0.5, le=60)
     ai_provider: Literal["disabled", "deterministic", "openai"] = "deterministic"
@@ -88,6 +100,8 @@ class Settings(BaseSettings):
         "demo_database_name",
         "deployed_api_url",
         "deployed_frontend_url",
+        "embedding_openai_api_key",
+        "embedding_gemini_api_key",
         mode="before",
     )
     @classmethod
@@ -128,8 +142,31 @@ class Settings(BaseSettings):
                 raise ValueError("The demo user password must contain at least 12 characters")
             if self.demo_allow_ai_generation and self.ai_provider == "disabled":
                 raise ValueError("Demo AI generation requires a configured AI provider")
-        if self.embedding_provider == "openai" and not self.embedding_openai_api_key:
+        if self.embedding_provider == "openai" and (
+            not self.embedding_openai_api_key
+            or not self.embedding_openai_api_key.get_secret_value().strip()
+        ):
             raise ValueError("SIGNALOPS_EMBEDDING_OPENAI_API_KEY is required")
+        if self.embedding_provider == "gemini":
+            if (
+                not self.embedding_gemini_api_key
+                or not self.embedding_gemini_api_key.get_secret_value().strip()
+            ):
+                raise ValueError("SIGNALOPS_EMBEDDING_GEMINI_API_KEY is required")
+            if not self.embedding_gemini_model.strip():
+                raise ValueError("SIGNALOPS_EMBEDDING_GEMINI_MODEL is required")
+            if not (128 <= self.embedding_dimensions <= 3072):
+                raise ValueError("Gemini embedding dimensions must be between 128 and 3072")
+            normalized_model = self.embedding_gemini_model.strip().removeprefix("models/").lower()
+            if (
+                self.embedding_version == "deterministic-v1"
+                or self.embedding_version.startswith("openai-")
+                or normalized_model not in self.embedding_version.lower()
+            ):
+                raise ValueError(
+                    "SIGNALOPS_EMBEDDING_VERSION must identify the active Gemini model "
+                    "and dimensions"
+                )
         if self.ai_provider == "openai" and not self.ai_openai_api_key:
             raise ValueError("SIGNALOPS_AI_OPENAI_API_KEY is required")
         return self

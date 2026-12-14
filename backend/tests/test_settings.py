@@ -73,3 +73,45 @@ def test_demo_settings_reject_localhost_origin() -> None:
         Settings(  # type: ignore[arg-type]
             **deployed_settings(cors_origins=["http://localhost:3000"])
         )
+
+
+def test_gemini_settings_validation_and_secret_redaction() -> None:
+    with pytest.raises(ValidationError, match="SIGNALOPS_EMBEDDING_GEMINI_API_KEY"):
+        Settings(_env_file=None, embedding_provider="gemini", embedding_dimensions=768)
+
+    with pytest.raises(ValidationError, match="SIGNALOPS_EMBEDDING_VERSION"):
+        Settings(
+            _env_file=None,
+            embedding_provider="gemini",
+            embedding_gemini_api_key="AIzaTestSecretValue",  # type: ignore[arg-type]
+            embedding_dimensions=768,
+            embedding_version="openai-text-embedding-3-small-v1",
+        )
+
+    with pytest.raises(ValidationError, match="SIGNALOPS_EMBEDDING_VERSION"):
+        Settings(
+            _env_file=None,
+            embedding_provider="gemini",
+            embedding_gemini_model="gemini-embedding-2",
+            embedding_gemini_api_key="AIzaTestSecretValue",  # type: ignore[arg-type]
+            embedding_dimensions=768,
+            embedding_version="gemini-embedding-001-v1-768",
+        )
+
+    with pytest.raises(ValidationError, match="between 128 and 3072"):
+        Settings(
+            _env_file=None,
+            embedding_provider="gemini",
+            embedding_gemini_api_key="AIzaTestSecretValue",  # type: ignore[arg-type]
+            embedding_dimensions=64,
+            embedding_version="gemini-embedding-2-v1-64",
+        )
+
+    valid = Settings(
+        _env_file=None,
+        embedding_provider="gemini",
+        embedding_gemini_api_key="AIzaTestSecretValue",  # type: ignore[arg-type]
+        embedding_dimensions=768,
+        embedding_version="gemini-embedding-2-v1-768",
+    )
+    assert "AIzaTestSecretValue" not in repr(valid)
