@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import signal
 from datetime import timedelta
+from typing import cast
 
 import structlog
+from redis.asyncio import Redis
 
 from signalops.application.ai import AIService
 from signalops.application.outbox_worker import OutboxProcessor, audit_logging_handler
@@ -15,7 +17,11 @@ from signalops.domain.semantic import SemanticEntityType
 from signalops.infrastructure.ai_providers import OpenAICompatibleProvider, create_ai_provider
 from signalops.infrastructure.ai_retrieval import SemanticAIRetriever
 from signalops.infrastructure.database.session import close_database, session_factory
-from signalops.infrastructure.embeddings import OpenAIEmbeddingProvider, create_embedding_provider
+from signalops.infrastructure.embeddings import (
+    GeminiEmbeddingProvider,
+    OpenAIEmbeddingProvider,
+    create_embedding_provider,
+)
 from signalops.infrastructure.logging import configure_logging
 from signalops.infrastructure.qdrant import QdrantVectorStore
 from signalops.infrastructure.repositories.ai import SqlAlchemyAIRepository
@@ -26,10 +32,20 @@ from signalops.infrastructure.settings import Settings, get_settings
 
 
 class WorkerRuntime:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, redis: Redis | None = None) -> None:
         self._settings = settings
         self._stop = asyncio.Event()
         self._logger = structlog.get_logger()
+        self._owns_redis = redis is None and settings.embedding_provider == "gemini"
+        self._redis: Redis | None = (
+            redis
+            if redis is not None
+            else (
+                cast(Redis, Redis.from_url(settings.redis_url, decode_responses=True))
+                if settings.embedding_provider == "gemini"
+                else None
+            )
+        )
 
     async def run(self) -> None:
         registered = [event_type.value for event_type in OutboxEventType]
@@ -51,8 +67,14 @@ class WorkerRuntime:
                     except TimeoutError:
                         pass
         finally:
+            await self.aclose()
             await close_database()
             self._logger.info("worker_stopped")
+
+    async def aclose(self) -> None:
+        if self._owns_redis and self._redis is not None:
+            await self._redis.aclose()
+            self._redis = None
 
     async def _poll_once(self) -> int:
         vector_store: QdrantVectorStore | None = None
@@ -62,7 +84,9 @@ class WorkerRuntime:
             async with session_factory() as session:
                 repository = SqlAlchemyOutboxRepository(session)
                 semantic_repository = SqlAlchemySemanticRepository(session)
-                embeddings = create_embedding_provider(self._settings)
+                embeddings = create_embedding_provider(
+                    self._settings, redis=self._redis, max_retries=1
+                )
                 vector_store = QdrantVectorStore(
                     str(self._settings.qdrant_url),
                     embeddings.dimensions,
@@ -70,6 +94,7 @@ class WorkerRuntime:
                     api_key=self._settings.qdrant_api_key.get_secret_value()
                     if self._settings.qdrant_api_key
                     else None,
+                    embedding_version=embeddings.version,
                 )
                 semantic = SemanticIndexingService(
                     semantic_repository,
@@ -122,7 +147,7 @@ class WorkerRuntime:
         finally:
             if vector_store:
                 await vector_store.aclose()
-            if isinstance(embeddings, OpenAIEmbeddingProvider):
+            if isinstance(embeddings, OpenAIEmbeddingProvider | GeminiEmbeddingProvider):
                 await embeddings.aclose()
             if isinstance(ai_provider, OpenAICompatibleProvider):
                 await ai_provider.aclose()

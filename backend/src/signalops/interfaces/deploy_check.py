@@ -45,6 +45,16 @@ def check() -> None:
         problems.append("SIGNALOPS_QDRANT_API_KEY is required")
     if settings.embedding_provider == "deterministic":
         problems.append("A deployed embedding provider must be configured")
+    if settings.embedding_provider == "gemini" and (
+        not settings.embedding_gemini_api_key
+        or not settings.embedding_gemini_api_key.get_secret_value().strip()
+    ):
+        problems.append("SIGNALOPS_EMBEDDING_GEMINI_API_KEY is required")
+    if settings.embedding_provider == "openai" and (
+        not settings.embedding_openai_api_key
+        or not settings.embedding_openai_api_key.get_secret_value().strip()
+    ):
+        problems.append("SIGNALOPS_EMBEDDING_OPENAI_API_KEY is required")
     if settings.demo_allow_ai_generation and settings.ai_provider == "deterministic":
         problems.append("Deterministic AI cannot serve enabled demo generation")
     if settings.public_signup_enabled:

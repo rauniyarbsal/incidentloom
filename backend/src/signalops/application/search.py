@@ -4,7 +4,11 @@ from dataclasses import replace
 from uuid import UUID
 
 from signalops.application.authentication import AuthenticationService
-from signalops.application.search_ports import SearchRepository, SemanticSearchStore
+from signalops.application.search_ports import (
+    SearchRepository,
+    SemanticSearchQuota,
+    SemanticSearchStore,
+)
 from signalops.application.semantic_ports import EmbeddingProvider
 from signalops.domain.identity import Capability, Principal, Role
 from signalops.domain.search import (
@@ -14,7 +18,9 @@ from signalops.domain.search import (
     SearchResult,
     SearchResultType,
     SemanticRetrievalUnavailableError,
+    SemanticSearchQuotaExceededError,
 )
+from signalops.domain.semantic import EmbeddingProviderUnavailableError, EmbeddingQuotaExceededError
 
 
 class SearchService:
@@ -23,10 +29,12 @@ class SearchService:
         repository: SearchRepository,
         embeddings: EmbeddingProvider | None = None,
         semantic_store: SemanticSearchStore | None = None,
+        semantic_quota: SemanticSearchQuota | None = None,
     ) -> None:
         self._repository = repository
         self._embeddings = embeddings
         self._semantic_store = semantic_store
+        self._semantic_quota = semantic_quota
 
     async def search(
         self,
@@ -133,15 +141,23 @@ class SearchService:
         if not self._embeddings or not self._semantic_store:
             raise SemanticRetrievalUnavailableError("Semantic retrieval is not configured")
         try:
-            vectors = await self._embeddings.embed([query])
+            if self._semantic_quota is not None:
+                await self._semantic_quota.consume(principal.organization_id, principal.user_id)
+            vector = await self._embeddings.embed_query(query)
             candidates = await self._semantic_store.search(
                 principal.organization_id,
-                vectors[0],
+                vector,
                 result_type=result_type,
                 limit=min(max((offset + limit) * 4, 100), 500),
             )
         except SemanticRetrievalUnavailableError:
             raise
+        except EmbeddingQuotaExceededError as exc:
+            raise SemanticSearchQuotaExceededError(
+                str(exc), retry_after_seconds=exc.retry_after_seconds
+            ) from exc
+        except EmbeddingProviderUnavailableError as exc:
+            raise SemanticRetrievalUnavailableError(str(exc)) from exc
         except Exception as exc:
             raise SemanticRetrievalUnavailableError("Semantic retrieval is unavailable") from exc
         items, total = await self._repository.hydrate_semantic(

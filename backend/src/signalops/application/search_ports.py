@@ -48,3 +48,7 @@ class SemanticSearchStore(Protocol):
         result_type: SearchResultType | None,
         limit: int,
     ) -> list[SemanticSearchCandidate]: ...
+
+
+class SemanticSearchQuota(Protocol):
+    async def consume(self, organization_id: UUID, user_id: UUID) -> None: ...

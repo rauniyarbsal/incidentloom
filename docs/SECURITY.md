@@ -34,8 +34,8 @@ in the [Threat model](THREAT_MODEL.md).
 ### Request and worker safety
 
 - Request bodies, pagination, evidence, timeline, and search inputs are bounded.
-- Shared-access deployments apply bounded Redis-backed rate limits to login, mutation, search, and
-  AI-generation paths.
+- Shared-access deployments apply bounded Redis-backed rate limits to login, mutation, search, semantic-search, and
+  AI-generation paths, plus fail-closed provider-level budgets for external embedding calls while preserving PostgreSQL keyword fallback.
 - The transactional outbox uses leases, bounded retries, dead-letter handling, and idempotent
   handlers.
 - Structured logs include correlation data and redact common secret, token, and content fields.
