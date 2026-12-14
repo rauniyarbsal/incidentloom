@@ -25,11 +25,15 @@ class HealthService:
         redis: Redis,
         qdrant_url: str,
         timeout_seconds: float,
+        qdrant_api_key: str | None = None,
+        qdrant_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._engine = engine
         self._redis = redis
         self._qdrant_url = qdrant_url.rstrip("/")
         self._timeout = timeout_seconds
+        self._qdrant_api_key = qdrant_api_key or None
+        self._qdrant_transport = qdrant_transport
 
     async def check_dependencies(self) -> list[DependencyStatus]:
         results = await asyncio.gather(
@@ -59,7 +63,12 @@ class HealthService:
         await self._redis.ping()
 
     async def _qdrant_probe(self) -> None:
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        headers = {"api-key": self._qdrant_api_key} if self._qdrant_api_key else None
+        async with httpx.AsyncClient(
+            timeout=self._timeout,
+            transport=self._qdrant_transport,
+            headers=headers,
+        ) as client:
             response = await client.get(f"{self._qdrant_url}/readyz")
             response.raise_for_status()
 
