@@ -52,6 +52,9 @@ def get_health_service() -> HealthService:
         redis=get_redis_client(),
         qdrant_url=str(settings.qdrant_url),
         timeout_seconds=settings.dependency_timeout_seconds,
+        qdrant_api_key=(
+            settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None
+        ),
     )
 
 
