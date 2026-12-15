@@ -96,7 +96,8 @@ storage, and model providers are adapters around those boundaries.
 ### AI
 
 - Retrieval-Augmented Generation (RAG)
-- OpenAI-compatible provider abstraction
+- Native Gemini embeddings (`gemini-embedding-2`) and deterministic/OpenAI-compatible embedding adapters
+- OpenAI-compatible generation adapter (with deterministic local default)
 
 ### Infrastructure
 
@@ -180,7 +181,10 @@ The current scope focuses on incident investigation records, operational knowled
 cited briefing workflows. It intentionally excludes external observability and incident-management
 integrations, SSO, billing, autonomous remediation, chat, service graphs, metrics dashboards, and
 postmortem generation. Local development uses deterministic embedding and generation providers;
-external model execution requires explicitly configured providers.
+external model execution requires explicitly configured providers. In the public demo deployment,
+native Gemini embeddings power semantic retrieval, while live LLM briefing generation remains
+disabled (`SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false`) and there is no continuously running
+background worker service.
 
 Deployment and future work are documented in [Deployment](docs/DEPLOYMENT.md),
 [Deployment order](docs/DEPLOYMENT_ORDER.md), and [Roadmap](docs/ROADMAP.md). Interface guidance is

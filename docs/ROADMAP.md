@@ -14,9 +14,10 @@
 10. Asynchronous, cited, human-reviewed AI investigation briefings.
 11. IncidentLoom identity, canonical demo, overview/workspace polish, threat model, and immutable production-image smoke contract.
 
-## Designed or prepared, not deployed
+## Deployed vs. pending capabilities
 
-Managed secrets, ingress/TLS, backups, centralized telemetry, rate limiting, load/resilience testing, external security review, and a concrete cloud target are documented deployment requirements.
+- **Deployed in public demo:** Core workspace workflows, authentication/RBAC, keyword search, Qdrant semantic collections populated across all five entity types via controlled index reconstruction using native Gemini embeddings (`gemini-embedding-2`, 768 dimensions), explicit keyword fallback, and one seeded accepted AI briefing artifact.
+- **Implemented locally / pending live enablement:** Live LLM briefing generation (`SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false` on the public demo) and a continuously running background worker service (alongside deployment requirements such as centralized telemetry, load/resilience testing, and external security review).
 
 ## Explicitly out of scope
 
