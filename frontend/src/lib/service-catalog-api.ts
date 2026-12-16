@@ -6,30 +6,17 @@ import type {
   ServiceTier,
   Team,
 } from "@/types/service-catalog";
+import { authenticatedRequest } from "@/lib/auth-api";
 
-const apiBaseUrl =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
-
-async function request<T>(
+function request<T>(
   path: string,
   accessToken: string,
   init?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`, {
+  return authenticatedRequest<T>(path, accessToken, {
     ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      ...init?.headers,
-    },
+    errorPrefix: "Request failed",
   });
-  if (!response.ok) {
-    const problem = (await response.json().catch(() => null)) as {
-      detail?: string;
-    } | null;
-    throw new Error(problem?.detail ?? `Request failed (${response.status})`);
-  }
-  return (await response.json()) as T;
 }
 
 export function listTeams(accessToken: string): Promise<Team[]> {

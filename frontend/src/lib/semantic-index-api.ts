@@ -4,28 +4,17 @@ import type {
   SemanticIndexResponse,
   SemanticIndexStatus,
 } from "@/types/semantic-index";
+import { authenticatedRequest } from "@/lib/auth-api";
 
-const apiBaseUrl =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
-
-async function request<T>(
+function request<T>(
   token: string,
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`, {
+  return authenticatedRequest<T>(path, token, {
     ...init,
-    headers: { Authorization: `Bearer ${token}`, ...init?.headers },
+    errorPrefix: "Semantic index request failed",
   });
-  if (!response.ok) {
-    const problem = (await response.json().catch(() => null)) as {
-      detail?: string;
-    } | null;
-    throw new Error(
-      problem?.detail ?? `Semantic index request failed (${response.status})`,
-    );
-  }
-  return (await response.json()) as T;
 }
 
 export function getSemanticIndex(

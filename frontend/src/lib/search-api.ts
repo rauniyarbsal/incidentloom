@@ -3,9 +3,8 @@ import type {
   SearchResponse,
   SearchResultType,
 } from "@/types/search";
+import { authenticatedRequest } from "@/lib/auth-api";
 
-const apiBaseUrl =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 export interface SearchFilters {
   query: string;
   type: SearchResultType | "";
@@ -29,14 +28,7 @@ export async function searchKnowledge(
   if (filters.serviceId) params.set("serviceId", filters.serviceId);
   if (filters.incidentId) params.set("incidentId", filters.incidentId);
   if (filters.status.trim()) params.set("status", filters.status.trim());
-  const response = await fetch(`${apiBaseUrl}/search?${params}`, {
-    headers: { Authorization: `Bearer ${token}` },
+  return authenticatedRequest<SearchResponse>(`/search?${params}`, token, {
+    errorPrefix: "Search failed",
   });
-  if (!response.ok) {
-    const problem = (await response.json().catch(() => null)) as {
-      detail?: string;
-    } | null;
-    throw new Error(problem?.detail ?? `Search failed (${response.status})`);
-  }
-  return (await response.json()) as SearchResponse;
 }

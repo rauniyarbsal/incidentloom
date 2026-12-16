@@ -6,29 +6,17 @@ import type {
   RunbookList,
   RunbookStatus,
 } from "@/types/knowledge";
+import { authenticatedRequest } from "@/lib/auth-api";
 
-const apiBaseUrl =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
-async function request<T>(
+function request<T>(
   path: string,
   token: string,
   init?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`, {
+  return authenticatedRequest<T>(path, token, {
     ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      ...init?.headers,
-    },
+    errorPrefix: "Request failed",
   });
-  if (!response.ok) {
-    const problem = (await response.json().catch(() => null)) as {
-      detail?: string;
-    } | null;
-    throw new Error(problem?.detail ?? `Request failed (${response.status})`);
-  }
-  return (await response.json()) as T;
 }
 export function listRunbooks(
   token: string,
