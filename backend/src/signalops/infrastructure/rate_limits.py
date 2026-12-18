@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from hashlib import sha256
 from typing import Any, cast
 from uuid import UUID
@@ -9,6 +9,7 @@ from uuid import UUID
 import structlog
 from redis.asyncio import Redis
 
+from signalops.domain.ai import AIProviderUnavailableError, AIQuotaExceededError
 from signalops.domain.search import (
     SemanticRetrievalUnavailableError,
     SemanticSearchQuotaExceededError,
@@ -139,6 +140,108 @@ class DemoRateLimiter:
         return f"incidentloom:demo-rate:{category}:{self.opaque(identity)}"
 
 
+async def _consume_minute_daily_quota(
+    redis: Redis,
+    *,
+    key_prefix: str,
+    log_event: str,
+    organization_id: UUID,
+    user_id: UUID,
+    minute_limit: int,
+    daily_limit: int,
+    on_unavailable: Callable[[Exception], Exception],
+    on_exceeded: Callable[[str, float], Exception],
+) -> None:
+    now = time.time()
+    identity = DemoRateLimiter.opaque(f"{organization_id}:{user_id}")
+    minute_bucket = int(now // 60)
+    day_bucket = int(now // 86_400)
+    minute_key = f"incidentloom:{key_prefix}:{identity}:m:{minute_bucket}"
+    day_key = f"incidentloom:{key_prefix}:{identity}:d:{day_bucket}"
+    try:
+        eval_call = cast(
+            Awaitable[list[Any]],
+            redis.eval(
+                _SEMANTIC_QUOTA_LUA,
+                2,
+                minute_key,
+                day_key,
+                str(minute_limit),
+                str(daily_limit),
+                "120",
+                "90000",
+            ),
+        )
+        allowed, reason = await eval_call
+    except Exception as exc:
+        structlog.get_logger().warning(log_event, error_type=type(exc).__name__)
+        raise on_unavailable(exc) from exc
+
+    if int(allowed) == 0:
+        if int(reason) == 1:
+            retry_after = max(1.0, float(60 - (int(now) % 60)))
+            raise on_exceeded("minute", retry_after)
+        retry_after = max(60.0, float(86_400 - (int(now) % 86_400)))
+        raise on_exceeded("daily", retry_after)
+
+
+async def _authorize_provider_budget(
+    redis: Redis,
+    *,
+    key_prefix: str,
+    log_event: str,
+    provider: str,
+    rpm_limit: int,
+    tpm_limit: int,
+    rpd_limit: int,
+    estimated_tokens: int,
+    request_count: int,
+    on_unavailable: Callable[[Exception], Exception],
+    on_exceeded: Callable[[str, float], Exception],
+) -> None:
+    tokens = max(1, estimated_tokens)
+    requests = max(1, request_count)
+    if tokens > tpm_limit:
+        raise on_exceeded("token_limit", 60.0)
+    now = time.time()
+    minute_bucket = int(now // 60)
+    day_bucket = int(now // 86_400)
+    rpm_key = f"incidentloom:{key_prefix}:{provider}:rpm:{minute_bucket}"
+    tpm_key = f"incidentloom:{key_prefix}:{provider}:tpm:{minute_bucket}"
+    rpd_key = f"incidentloom:{key_prefix}:{provider}:rpd:{day_bucket}"
+    try:
+        eval_call = cast(
+            Awaitable[list[Any]],
+            redis.eval(
+                _EMBEDDING_BUDGET_LUA,
+                3,
+                rpd_key,
+                rpm_key,
+                tpm_key,
+                str(rpd_limit),
+                str(rpm_limit),
+                str(tpm_limit),
+                str(requests),
+                str(tokens),
+                "90000",
+                "120",
+            ),
+        )
+        allowed, reason = await eval_call
+    except Exception as exc:
+        structlog.get_logger().warning(
+            log_event,
+            provider=provider,
+            error_type=type(exc).__name__,
+        )
+        raise on_unavailable(exc) from exc
+
+    if int(allowed) == 0:
+        if int(reason) == 1:
+            raise on_exceeded("daily", max(60.0, float(86_400 - (int(now) % 86_400))))
+        raise on_exceeded("minute", max(1.0, float(60 - (int(now) % 60))))
+
+
 class RedisSemanticSearchQuota:
     """Per-principal minute and daily rate guard for interactive semantic search."""
 
@@ -149,47 +252,58 @@ class RedisSemanticSearchQuota:
     async def consume(self, organization_id: UUID, user_id: UUID) -> None:
         if not self._settings.demo_mode and self._settings.embedding_provider == "deterministic":
             return
-        now = time.time()
-        identity = DemoRateLimiter.opaque(f"{organization_id}:{user_id}")
-        minute_bucket = int(now // 60)
-        day_bucket = int(now // 86_400)
-        minute_key = f"incidentloom:semantic-search:{identity}:m:{minute_bucket}"
-        day_key = f"incidentloom:semantic-search:{identity}:d:{day_bucket}"
-        try:
-            eval_call = cast(
-                Awaitable[list[Any]],
-                self._redis.eval(
-                    _SEMANTIC_QUOTA_LUA,
-                    2,
-                    minute_key,
-                    day_key,
-                    str(self._settings.rate_limit_semantic_search),
-                    str(self._settings.rate_limit_semantic_search_daily),
-                    "120",
-                    "90000",
-                ),
-            )
-            allowed, reason = await eval_call
-        except Exception as exc:
-            structlog.get_logger().warning(
-                "semantic_search_quota_unavailable", error_type=type(exc).__name__
-            )
-            raise SemanticRetrievalUnavailableError(
+        await _consume_minute_daily_quota(
+            self._redis,
+            key_prefix="semantic-search",
+            log_event="semantic_search_quota_unavailable",
+            organization_id=organization_id,
+            user_id=user_id,
+            minute_limit=self._settings.rate_limit_semantic_search,
+            daily_limit=self._settings.rate_limit_semantic_search_daily,
+            on_unavailable=lambda _exc: SemanticRetrievalUnavailableError(
                 "Semantic search quota enforcement is temporarily unavailable"
-            ) from exc
-
-        if int(allowed) == 0:
-            if int(reason) == 1:
-                retry_after = max(1.0, float(60 - (int(now) % 60)))
-                raise SemanticSearchQuotaExceededError(
-                    "Semantic search minute rate limit exceeded.",
-                    retry_after_seconds=retry_after,
-                )
-            retry_after = max(60.0, float(86_400 - (int(now) % 86_400)))
-            raise SemanticSearchQuotaExceededError(
-                "Semantic search daily quota exceeded.",
+            ),
+            on_exceeded=lambda window, retry_after: SemanticSearchQuotaExceededError(
+                (
+                    "Semantic search minute rate limit exceeded."
+                    if window == "minute"
+                    else "Semantic search daily quota exceeded."
+                ),
                 retry_after_seconds=retry_after,
-            )
+            ),
+        )
+
+
+class RedisAIGenerationQuota:
+    """Per-principal minute and daily rate guard for AI briefing requests."""
+
+    def __init__(self, redis: Redis, settings: Settings) -> None:
+        self._redis = redis
+        self._settings = settings
+
+    async def consume(self, organization_id: UUID, user_id: UUID) -> None:
+        if not self._settings.demo_mode and self._settings.ai_provider == "deterministic":
+            return
+        await _consume_minute_daily_quota(
+            self._redis,
+            key_prefix="ai-generation",
+            log_event="ai_generation_quota_unavailable",
+            organization_id=organization_id,
+            user_id=user_id,
+            minute_limit=self._settings.rate_limit_ai,
+            daily_limit=self._settings.rate_limit_ai_daily,
+            on_unavailable=lambda _exc: RateLimitUnavailable(
+                "The AI generation safety service is temporarily unavailable; try again later"
+            ),
+            on_exceeded=lambda window, retry_after: AIQuotaExceededError(
+                (
+                    "AI briefing minute rate limit exceeded."
+                    if window == "minute"
+                    else "AI briefing daily quota exceeded."
+                ),
+                retry_after_seconds=retry_after,
+            ),
+        )
 
 
 class RedisEmbeddingBudgetGuard:
@@ -211,55 +325,72 @@ class RedisEmbeddingBudgetGuard:
         self._rpd_limit = rpd_limit
 
     async def authorize(self, *, estimated_tokens: int, request_count: int = 1) -> None:
-        tokens = max(1, estimated_tokens)
-        requests = max(1, request_count)
-        if tokens > self._tpm_limit:
-            raise EmbeddingQuotaExceededError(
-                "Embedding request exceeds configured per-minute token budget",
-                retry_after_seconds=60.0,
-            )
-        now = time.time()
-        minute_bucket = int(now // 60)
-        day_bucket = int(now // 86_400)
-        rpm_key = f"incidentloom:embedding-budget:{self._provider}:rpm:{minute_bucket}"
-        tpm_key = f"incidentloom:embedding-budget:{self._provider}:tpm:{minute_bucket}"
-        rpd_key = f"incidentloom:embedding-budget:{self._provider}:rpd:{day_bucket}"
-        try:
-            eval_call = cast(
-                Awaitable[list[Any]],
-                self._redis.eval(
-                    _EMBEDDING_BUDGET_LUA,
-                    3,
-                    rpd_key,
-                    rpm_key,
-                    tpm_key,
-                    str(self._rpd_limit),
-                    str(self._rpm_limit),
-                    str(self._tpm_limit),
-                    str(requests),
-                    str(tokens),
-                    "90000",
-                    "120",
-                ),
-            )
-            allowed, reason = await eval_call
-        except Exception as exc:
-            structlog.get_logger().warning(
-                "embedding_budget_unavailable",
-                provider=self._provider,
-                error_type=type(exc).__name__,
-            )
-            raise EmbeddingProviderUnavailableError(
+        await _authorize_provider_budget(
+            self._redis,
+            key_prefix="embedding-budget",
+            log_event="embedding_budget_unavailable",
+            provider=self._provider,
+            rpm_limit=self._rpm_limit,
+            tpm_limit=self._tpm_limit,
+            rpd_limit=self._rpd_limit,
+            estimated_tokens=estimated_tokens,
+            request_count=request_count,
+            on_unavailable=lambda _exc: EmbeddingProviderUnavailableError(
                 "External embedding budget could not be authorized"
-            ) from exc
+            ),
+            on_exceeded=lambda window, retry_after: EmbeddingQuotaExceededError(
+                (
+                    "Embedding request exceeds configured per-minute token budget"
+                    if window == "token_limit"
+                    else "Embedding provider daily request budget exhausted"
+                    if window == "daily"
+                    else "Embedding provider per-minute budget exhausted"
+                ),
+                retry_after_seconds=retry_after,
+            ),
+        )
 
-        if int(allowed) == 0:
-            if int(reason) == 1:
-                raise EmbeddingQuotaExceededError(
-                    "Embedding provider daily request budget exhausted",
-                    retry_after_seconds=max(60.0, float(86_400 - (int(now) % 86_400))),
-                )
-            raise EmbeddingQuotaExceededError(
-                "Embedding provider per-minute budget exhausted",
-                retry_after_seconds=max(1.0, float(60 - (int(now) % 60))),
-            )
+
+class RedisAIBudgetGuard:
+    """Global provider-level RPM, TPM, and RPD budget guard for AI generation backed by Redis."""
+
+    def __init__(
+        self,
+        redis: Redis,
+        *,
+        provider: str,
+        rpm_limit: int,
+        tpm_limit: int,
+        rpd_limit: int,
+    ) -> None:
+        self._redis = redis
+        self._provider = provider
+        self._rpm_limit = rpm_limit
+        self._tpm_limit = tpm_limit
+        self._rpd_limit = rpd_limit
+
+    async def authorize(self, *, estimated_tokens: int, request_count: int = 1) -> None:
+        await _authorize_provider_budget(
+            self._redis,
+            key_prefix="ai-budget",
+            log_event="ai_budget_unavailable",
+            provider=self._provider,
+            rpm_limit=self._rpm_limit,
+            tpm_limit=self._tpm_limit,
+            rpd_limit=self._rpd_limit,
+            estimated_tokens=estimated_tokens,
+            request_count=request_count,
+            on_unavailable=lambda _exc: AIProviderUnavailableError(
+                "External AI provider budget could not be authorized"
+            ),
+            on_exceeded=lambda window, retry_after: AIQuotaExceededError(
+                (
+                    "AI generation request exceeds configured per-minute token budget"
+                    if window == "token_limit"
+                    else "AI provider daily request budget exhausted"
+                    if window == "daily"
+                    else "AI provider per-minute budget exhausted"
+                ),
+                retry_after_seconds=retry_after,
+            ),
+        )

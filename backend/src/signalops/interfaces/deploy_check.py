@@ -55,8 +55,15 @@ def check() -> None:
         or not settings.embedding_openai_api_key.get_secret_value().strip()
     ):
         problems.append("SIGNALOPS_EMBEDDING_OPENAI_API_KEY is required")
-    if settings.demo_allow_ai_generation and settings.ai_provider == "deterministic":
-        problems.append("Deterministic AI cannot serve enabled demo generation")
+    if settings.demo_allow_ai_generation and settings.ai_provider in {
+        "deterministic",
+        "disabled",
+    }:
+        problems.append("Enabled demo AI generation requires an external AI provider")
+    if settings.ai_provider == "openai" and (
+        not settings.ai_openai_api_key or not settings.ai_openai_api_key.get_secret_value().strip()
+    ):
+        problems.append("SIGNALOPS_AI_OPENAI_API_KEY is required")
     if settings.public_signup_enabled:
         problems.append("Public signup must be disabled")
 

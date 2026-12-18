@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from signalops.domain.ai import AIConflictError, AINotFoundError
+from signalops.domain.ai import AIConflictError, AINotFoundError, AIQuotaExceededError
 from signalops.domain.identity import AuthenticationError, AuthorizationError, CsrfError
 from signalops.domain.incident import (
     IncidentConflictError,
@@ -65,6 +65,13 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AIConflictError)
     async def ai_conflict(request: Request, exc: AIConflictError) -> JSONResponse:
         return _problem(request, 409, "AI generation conflict", str(exc), "conflict")
+
+    @app.exception_handler(AIQuotaExceededError)
+    async def ai_quota_exceeded(request: Request, exc: AIQuotaExceededError) -> JSONResponse:
+        response = _problem(request, 429, "Rate limit exceeded", str(exc), "rate_limit_exceeded")
+        retry_after = max(1, int(round(exc.retry_after_seconds or 60)))
+        response.headers["Retry-After"] = str(retry_after)
+        return response
 
     @app.exception_handler(SemanticSearchQuotaExceededError)
     async def semantic_search_quota_exceeded(

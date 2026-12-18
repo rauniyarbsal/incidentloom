@@ -30,7 +30,11 @@ from signalops.infrastructure.embeddings import (
     create_embedding_provider,
 )
 from signalops.infrastructure.qdrant import QdrantVectorStore
-from signalops.infrastructure.rate_limits import DemoRateLimiter, RedisSemanticSearchQuota
+from signalops.infrastructure.rate_limits import (
+    DemoRateLimiter,
+    RedisAIGenerationQuota,
+    RedisSemanticSearchQuota,
+)
 from signalops.infrastructure.repositories.ai import SqlAlchemyAIRepository
 from signalops.infrastructure.repositories.identity import SqlAlchemyIdentityRepository
 from signalops.infrastructure.repositories.incident import SqlAlchemyIncidentRepository
@@ -134,13 +138,9 @@ async def limit_search_request(
     )
 
 
-async def limit_ai_generation(
-    principal: PrincipalDependency, limiter: DemoRateLimiterDependency
-) -> None:
-    await limiter.consume(
-        "ai-generation",
-        f"{principal.organization_id}:{principal.user_id}",
-        get_settings().rate_limit_ai,
+async def limit_ai_generation(principal: PrincipalDependency) -> None:
+    await RedisAIGenerationQuota(get_redis_client(), get_settings()).consume(
+        principal.organization_id, principal.user_id
     )
 
 
@@ -187,7 +187,7 @@ InvestigationServiceDependency = Annotated[InvestigationService, Depends(get_inv
 
 async def get_ai_service(session: SessionDependency) -> AsyncIterator[AIService]:
     settings = get_settings()
-    provider = create_ai_provider(settings)
+    provider = create_ai_provider(settings, redis=get_redis_client(), max_retries=0)
     try:
         yield AIService(
             SqlAlchemyAIRepository(session), provider, prompt_version=settings.ai_prompt_version

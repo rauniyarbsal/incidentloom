@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -95,6 +96,13 @@ class AIGenerationModel(Base):
             "ix_ai_generations_org_incident_created", "organization_id", "incident_id", "created_at"
         ),
         Index("ix_ai_generations_org_status", "organization_id", "status", "created_at"),
+        Index(
+            "uq_ai_generations_active_incident",
+            "organization_id",
+            "incident_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
     )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     organization_id: Mapped[UUID] = mapped_column(

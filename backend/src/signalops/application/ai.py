@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import ClassVar
 from uuid import UUID
@@ -10,28 +11,20 @@ import structlog
 from signalops.application.ai_ports import AIProvider, AIRepository, AIRetriever
 from signalops.application.authentication import AuthenticationService
 from signalops.domain.ai import (
+    REQUIRED_BRIEFING_SECTIONS,
     AIConflictError,
     AIGeneration,
     AIGenerationStatus,
     AINotFoundError,
     IncidentArtifact,
+    sanitize_ai_error,
+    validate_briefing_content,
 )
 from signalops.domain.identity import Capability, Principal, Role
 
 
 class AIService:
-    _REQUIRED_SECTIONS: ClassVar[set[str]] = {
-        "executiveSummary",
-        "technicalSummary",
-        "currentStatus",
-        "likelyContributingFactors",
-        "timelineHighlights",
-        "evidenceSummary",
-        "relevantRunbooks",
-        "relatedIncidents",
-        "openQuestions",
-        "suggestedNextSteps",
-    }
+    _REQUIRED_SECTIONS: ClassVar[set[str]] = set(REQUIRED_BRIEFING_SECTIONS)
 
     def __init__(
         self,
@@ -40,11 +33,13 @@ class AIService:
         *,
         prompt_version: str,
         retriever: AIRetriever | None = None,
+        stale_running_after_seconds: float = 120.0,
     ) -> None:
         self._repository = repository
         self._provider = provider
         self._prompt_version = prompt_version
         self._retriever = retriever
+        self._stale_running_after_seconds = max(30.0, stale_running_after_seconds)
 
     async def request_briefing(self, principal: Principal, incident_id: UUID) -> AIGeneration:
         AuthenticationService.require(principal, Capability.MANAGE_INCIDENTS)
@@ -109,6 +104,19 @@ class AIService:
     async def process_generation(self, organization_id: UUID, generation_id: UUID) -> None:
         generation = await self._repository.mark_running(organization_id, generation_id)
         if not generation:
+            recovered = await self._repository.recover_stale_running(
+                organization_id,
+                generation_id,
+                datetime.now(UTC) - timedelta(seconds=self._stale_running_after_seconds),
+                "AI generation was interrupted before completion; request a new briefing to retry.",
+            )
+            if recovered:
+                structlog.get_logger().warning(
+                    "ai_generation_stale_recovered",
+                    generation_id=str(generation_id),
+                    organization_id=str(organization_id),
+                    provider=recovered.provider,
+                )
             return
         started = perf_counter()
         try:
@@ -130,28 +138,41 @@ class AIService:
                     ],
                 )
             result = await self._provider.generate(context)
-            missing_sections = self._REQUIRED_SECTIONS.difference(result.content)
-            if missing_sections:
-                missing = ", ".join(sorted(missing_sections))
-                raise ValueError(f"AI provider response is missing required sections: {missing}")
+            validate_briefing_content(result.content)
             allowed = {source.source_id: source for source in context.sources}
-            cited_ids = dict.fromkeys(result.cited_source_ids)
-            citations = [allowed[source_id] for source_id in cited_ids if source_id in allowed]
-            if not citations:
-                result = replace(
-                    result,
-                    warnings=[
-                        *result.warnings,
-                        "No provider citations could be validated; review this draft carefully.",
-                    ],
+            cited_ids = list(dict.fromkeys(result.cited_source_ids))
+            invalid_ids = [source_id for source_id in cited_ids if source_id not in allowed]
+            if invalid_ids:
+                raise ValueError(
+                    "AI provider response referenced invalid or unauthorized source IDs"
                 )
-            await self._repository.complete_generation(
+            citations = [allowed[source_id] for source_id in cited_ids]
+            warnings = list(result.warnings)
+            if context.retrieval_metadata.get("semanticUnavailable"):
+                warnings.append(
+                    "Semantic retrieval was unavailable; briefing relied on direct "
+                    "incident records."
+                )
+            if not citations:
+                warnings.append(
+                    "No provider citations could be validated; review this draft carefully."
+                )
+            result = replace(result, warnings=warnings)
+            completed = await self._repository.complete_generation(
                 organization_id,
                 generation_id,
                 result,
                 citations,
                 int((perf_counter() - started) * 1000),
             )
+            if completed is None:
+                structlog.get_logger().info(
+                    "ai_generation_skipped_stale_or_cancelled",
+                    generation_id=str(generation_id),
+                    organization_id=str(organization_id),
+                    provider=self._provider.name,
+                )
+                return
             structlog.get_logger().info(
                 "ai_generation_completed",
                 generation_id=str(generation_id),
@@ -164,9 +185,8 @@ class AIService:
                 citation_count=len(citations),
             )
         except Exception as exc:
-            await self._repository.fail_generation(
-                organization_id, generation_id, f"{type(exc).__name__}: {exc}"
-            )
+            sanitized = sanitize_ai_error(f"{type(exc).__name__}: {exc}")
+            await self._repository.fail_generation(organization_id, generation_id, sanitized)
             structlog.get_logger().error(
                 "ai_generation_failed",
                 generation_id=str(generation_id),

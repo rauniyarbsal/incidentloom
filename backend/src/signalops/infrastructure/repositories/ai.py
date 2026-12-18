@@ -5,12 +5,14 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from signalops.domain.ai import (
     AIBriefingContext,
     AICitation,
     AICitationSourceType,
+    AIConflictError,
     AIGeneration,
     AIGenerationKind,
     AIGenerationStatus,
@@ -82,7 +84,16 @@ class SqlAlchemyAIRepository:
             event_type=OutboxEventType.AI_BRIEFING_REQUESTED.value,
             payload={"incidentId": str(incident_id)},
         )
-        await self._session.commit()
+        try:
+            await self._session.commit()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            if "uq_ai_generations_active_incident" in str(exc):
+                raise AIConflictError(
+                    "An investigation briefing generation is already queued or running "
+                    "for this incident"
+                ) from exc
+            raise
         return self._generation(generation)
 
     async def get_generation(
@@ -106,6 +117,29 @@ class SqlAlchemyAIRepository:
                 AIGenerationModel.status == AIGenerationStatus.QUEUED.value,
             )
             .values(status=AIGenerationStatus.RUNNING.value, started_at=now, error_message=None)
+        )
+        await self._session.commit()
+        return (
+            await self.get_generation(organization_id, generation_id) if result.rowcount else None
+        )
+
+    async def recover_stale_running(
+        self, organization_id: UUID, generation_id: UUID, stale_before: datetime, error: str
+    ) -> AIGeneration | None:
+        now = datetime.now(UTC)
+        result = await self._session.execute(
+            update(AIGenerationModel)
+            .where(
+                AIGenerationModel.organization_id == organization_id,
+                AIGenerationModel.id == generation_id,
+                AIGenerationModel.status == AIGenerationStatus.RUNNING.value,
+                AIGenerationModel.started_at <= stale_before,
+            )
+            .values(
+                status=AIGenerationStatus.FAILED.value,
+                error_message=error[:4000],
+                completed_at=now,
+            )
         )
         await self._session.commit()
         return (

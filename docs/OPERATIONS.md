@@ -22,7 +22,7 @@ Admin operations pages expose outbox and semantic projection state; they are eng
 
 - PostgreSQL unavailable: API readiness and worker processing fail; restore the authoritative database first.
 - Qdrant unavailable: keyword search remains available; semantic search can explicitly fall back; rebuild after recovery.
-- Provider unavailable: generation becomes failed without incident mutation; a responder may retry with a new generation.
+- Provider unavailable: generation becomes failed with a sanitized error without incident mutation or silent deterministic fallback; an interrupted `running` generation whose execution lease window expires is transitioned atomically to `failed` on redelivery so a responder may request a new generation.
 - Dead-letter event: admin inspects the redacted error and explicitly retries after correcting the cause.
 - Projection drift: run `make reindex`; PostgreSQL hydration prevents stale vectors becoming authoritative.
 

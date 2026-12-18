@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -21,6 +22,14 @@ class AIProvider(Protocol):
     def model(self) -> str: ...
 
     async def generate(self, context: AIBriefingContext) -> AIProviderResult: ...
+
+
+class AIBudgetGuard(Protocol):
+    async def authorize(self, *, estimated_tokens: int, request_count: int = 1) -> None: ...
+
+
+class AIGenerationQuota(Protocol):
+    async def consume(self, organization_id: UUID, user_id: UUID) -> None: ...
 
 
 class AIRetriever(Protocol):
@@ -46,6 +55,9 @@ class AIRepository(Protocol):
     ) -> AIGeneration | None: ...
     async def mark_running(
         self, organization_id: UUID, generation_id: UUID
+    ) -> AIGeneration | None: ...
+    async def recover_stale_running(
+        self, organization_id: UUID, generation_id: UUID, stale_before: datetime, error: str
     ) -> AIGeneration | None: ...
     async def load_context(
         self, organization_id: UUID, generation_id: UUID
