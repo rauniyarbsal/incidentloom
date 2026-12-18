@@ -27,7 +27,7 @@ Use UUIDv7 identifiers, `timestamptz` in UTC, lowercase snake_case names, and ex
 | `timeline_events` | `id`, `organization_id`, `incident_id`, `kind`, `occurred_at`, actor/source fields, sanitized payload, immutable `created_at` |
 | `evidence_items` | `id`, `organization_id`, `incident_id`, `source_type`, external reference, title, sanitized content, content hash, occurred/index timestamps |
 | `ingestion_requests` | `id`, `organization_id`, idempotency key, payload hash, status, error, timestamps; unique key per organization |
-| `ai_generations` | `id`, incident/org/user, kind, template/model/provider identifiers, source IDs, status, draft content, usage/latency, timestamps |
+| `ai_generations` | `id`, incident/org/user, kind, template/model/provider identifiers, source IDs, status, draft content, usage/latency, timestamps; partial unique index `(organization_id, incident_id)` where `status IN ('queued', 'running')` |
 | `incident_artifacts` | `id`, incident/org, type, content, accepted generation ID, author, version, timestamps |
 | `audit_log` | append-only `id`, org, actor, action, target, request ID, safe before/after metadata, timestamp |
 | `api_keys` | `id`, organization, prefix, secret hash, scopes, last-used/expiry/revocation timestamps |

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from signalops.domain.ai import AIProviderUnavailableError, AIQuotaExceededError
 from signalops.domain.identity import AuthorizationError, Principal, Role
 from signalops.domain.search import (
     SemanticRetrievalUnavailableError,
@@ -15,6 +16,8 @@ from signalops.infrastructure.rate_limits import (
     DemoRateLimiter,
     RateLimitExceeded,
     RateLimitUnavailable,
+    RedisAIBudgetGuard,
+    RedisAIGenerationQuota,
     RedisEmbeddingBudgetGuard,
     RedisSemanticSearchQuota,
 )
@@ -218,3 +221,64 @@ async def test_semantic_search_quota_and_provider_budget_fail_closed() -> None:
             tpm_limit=1000,
             rpd_limit=100,
         ).authorize(estimated_tokens=10)
+
+
+async def test_ai_generation_quota_and_provider_budget_fail_closed() -> None:
+    redis = FakeRedis()
+    settings = demo_settings(
+        ai_provider="openai",
+        ai_openai_api_key="gsk_demo_secret",
+        rate_limit_ai=1,
+        rate_limit_ai_daily=2,
+    )
+    quota = RedisAIGenerationQuota(redis, settings)  # type: ignore[arg-type]
+    org, user = uuid4(), uuid4()
+    await quota.consume(org, user)
+    with pytest.raises(AIQuotaExceededError, match="minute"):
+        await quota.consume(org, user)
+    # Rejected minute burst must not consume daily quota
+    assert [v for k, v in redis.counts.items() if ":d:" in k] == [1]
+
+    daily_quota = RedisAIGenerationQuota(
+        FakeRedis(),  # type: ignore[arg-type]
+        demo_settings(
+            ai_provider="openai",
+            ai_openai_api_key="gsk_demo_secret",
+            rate_limit_ai=10,
+            rate_limit_ai_daily=1,
+        ),
+    )
+    await daily_quota.consume(org, user)
+    with pytest.raises(AIQuotaExceededError, match="daily"):
+        await daily_quota.consume(org, user)
+
+    budget_redis = FakeRedis()
+    budget = RedisAIBudgetGuard(
+        budget_redis,  # type: ignore[arg-type]
+        provider="openai",
+        rpm_limit=5,
+        tpm_limit=4500,
+        rpd_limit=100,
+    )
+    outcomes = await asyncio.gather(
+        *(budget.authorize(estimated_tokens=2000, request_count=1) for _ in range(4)),
+        return_exceptions=True,
+    )
+    assert sum(1 for item in outcomes if item is None) == 2
+    assert sum(1 for item in outcomes if isinstance(item, AIQuotaExceededError)) == 2
+    assert [v for k, v in budget_redis.counts.items() if ":rpd:" in k] == [2]
+
+    class BrokenRedis(FakeRedis):
+        async def eval(self, _script: str, _numkeys: int, *_args: object) -> list[int]:
+            raise ConnectionError("redis down")
+
+    with pytest.raises(RateLimitUnavailable):
+        await RedisAIGenerationQuota(BrokenRedis(), settings).consume(org, user)  # type: ignore[arg-type]
+    with pytest.raises(AIProviderUnavailableError):
+        await RedisAIBudgetGuard(
+            BrokenRedis(),  # type: ignore[arg-type]
+            provider="openai",
+            rpm_limit=10,
+            tpm_limit=8000,
+            rpd_limit=500,
+        ).authorize(estimated_tokens=1000)

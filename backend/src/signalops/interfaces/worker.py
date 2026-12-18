@@ -36,13 +36,15 @@ class WorkerRuntime:
         self._settings = settings
         self._stop = asyncio.Event()
         self._logger = structlog.get_logger()
-        self._owns_redis = redis is None and settings.embedding_provider == "gemini"
+        self._owns_redis = redis is None and (
+            settings.embedding_provider == "gemini" or settings.ai_provider == "openai"
+        )
         self._redis: Redis | None = (
             redis
             if redis is not None
             else (
                 cast(Redis, Redis.from_url(settings.redis_url, decode_responses=True))
-                if settings.embedding_provider == "gemini"
+                if (settings.embedding_provider == "gemini" or settings.ai_provider == "openai")
                 else None
             )
         )
@@ -102,7 +104,14 @@ class WorkerRuntime:
                     vector_store,
                     chunk_characters=self._settings.semantic_chunk_characters,
                 )
-                ai_provider = create_ai_provider(self._settings)
+                ai_provider = create_ai_provider(self._settings, redis=self._redis, max_retries=1)
+                stale_after_seconds = max(
+                    float(self._settings.outbox_lease_seconds),
+                    float(self._settings.ai_timeout_seconds) * 2.0
+                    + float(self._settings.embedding_timeout_seconds) * 2.0
+                    + float(self._settings.semantic_qdrant_timeout_seconds)
+                    + 15.0,
+                )
                 ai_service = AIService(
                     SqlAlchemyAIRepository(session),
                     ai_provider,
@@ -110,6 +119,7 @@ class WorkerRuntime:
                     retriever=SemanticAIRetriever(
                         embeddings, vector_store, SqlAlchemySearchRepository(session)
                     ),
+                    stale_running_after_seconds=stale_after_seconds,
                 )
 
                 async def handler(event: OutboxEvent) -> None:
@@ -131,7 +141,7 @@ class WorkerRuntime:
                     repository,
                     {event_type.value: handler for event_type in OutboxEventType},
                     batch_size=self._settings.outbox_batch_size,
-                    lease_timeout=timedelta(seconds=self._settings.outbox_lease_seconds),
+                    lease_timeout=timedelta(seconds=stale_after_seconds),
                     base_backoff_seconds=self._settings.outbox_base_backoff_seconds,
                 )
                 return await processor.process_batch()

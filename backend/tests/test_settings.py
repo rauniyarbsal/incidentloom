@@ -115,3 +115,19 @@ def test_gemini_settings_validation_and_secret_redaction() -> None:
         embedding_version="gemini-embedding-2-v1-768",
     )
     assert "AIzaTestSecretValue" not in repr(valid)
+
+
+def test_openai_groq_settings_validation_and_secret_redaction() -> None:
+    with pytest.raises(ValidationError, match="SIGNALOPS_AI_OPENAI_API_KEY"):
+        Settings(_env_file=None, ai_provider="openai", ai_openai_api_key="")  # type: ignore[arg-type]
+
+    valid = Settings(
+        _env_file=None,
+        ai_provider="openai",
+        ai_openai_api_key="gsk_SecretValue123456",  # type: ignore[arg-type]
+        ai_openai_model="openai/gpt-oss-20b",
+        ai_openai_base_url="https://api.groq.com/openai/v1",
+    )
+    assert "gsk_SecretValue123456" not in repr(valid)
+    assert valid.ai_openai_api_key is not None
+    assert valid.ai_openai_api_key.get_secret_value() == "gsk_SecretValue123456"

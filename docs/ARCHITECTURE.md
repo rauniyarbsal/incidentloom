@@ -41,13 +41,13 @@ For a normal mutation:
 4. The use case authorizes the action, applies domain policy, and commits repository changes plus an outbox record in one transaction.
 5. The response returns a resource representation and `ETag`; the worker later consumes outbox work.
 
-For a streaming briefing:
+For an investigation briefing:
 
-1. The API authorizes access before retrieving any evidence.
-2. The intelligence service loads the incident snapshot and bounded evidence, then optionally retrieves organization-filtered related incidents.
-3. It constructs a versioned prompt and calls the provider through a capability-based adapter.
-4. Server-sent events emit metadata, text deltas, citations, and completion/error events.
-5. Generation metadata is recorded. The generated text stays a draft until a user accepts it through a separate mutation.
+1. The API authorizes access, enforces per-principal minute/daily quotas, and atomically records one active `queued` generation plus an `ai.briefing_requested` outbox event.
+2. The worker claims the job, loads bounded incident context, and retrieves optional organization-filtered semantic sources (continuing with an explicit warning if semantic retrieval is unavailable).
+3. It constructs a versioned prompt framing incident records as untrusted data and calls the configured provider with a strict `json_schema` contract under Redis provider RPM/TPM/RPD budgets.
+4. Required section types and supplied source citations are validated before persisting `draft_content` or marking the generation `failed` with a sanitized error; SSE streams status, citations, warnings, and completion/error events from PostgreSQL.
+5. Generated drafts never mutate incidents directly and require explicit human acceptance to create an `incident_artifact`.
 
 ## Event and indexing data flow
 
@@ -80,7 +80,7 @@ Pydantic request/response objects do not become domain models. SQLAlchemy models
 
 ## AI and retrieval design
 
-The provider ports expose narrow capabilities such as `stream_text`, `embed_documents`, and `embed_query`; they do not leak vendor SDK types. Prompt templates are versioned, tested assets. A retrieval policy limits organizations, document types, result count, token budget, and minimum relevance. Every presented citation references an immutable evidence/timeline identifier and is validated before display.
+The provider ports expose narrow capabilities such as `generate`, `embed_documents`, and `embed_query`; they do not leak vendor SDK types. Prompt templates are versioned, tested assets. Context assembly and provider adapters enforce character and completion-token bounds alongside strict schema and section-type validation. Every presented citation references a valid UUID from the supplied, organization-scoped context; responses with malformed or unauthorized citations fail validation before persistence rather than being silently stripped, and external provider failures never fall back silently to synthetic deterministic output.
 
 ```mermaid
 flowchart TB

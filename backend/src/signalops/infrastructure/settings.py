@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     rate_limit_semantic_search: int = Field(default=15, ge=1, le=1000)
     rate_limit_semantic_search_daily: int = Field(default=200, ge=1, le=100_000)
     rate_limit_ai: int = Field(default=3, ge=1, le=50)
+    rate_limit_ai_daily: int = Field(default=25, ge=1, le=10_000)
     rate_limit_window_seconds: int = Field(default=60, ge=10, le=3600)
     outbox_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=60)
     outbox_batch_size: int = Field(default=25, ge=1, le=500)
@@ -89,10 +90,17 @@ class Settings(BaseSettings):
     semantic_qdrant_timeout_seconds: float = Field(default=10, ge=0.5, le=60)
     ai_provider: Literal["disabled", "deterministic", "openai"] = "deterministic"
     ai_prompt_version: str = "incident-briefing-v1"
-    ai_openai_api_key: str | None = None
+    ai_openai_api_key: SecretStr | None = None
     ai_openai_model: str = "gpt-4.1-mini"
     ai_openai_base_url: str = "https://api.openai.com/v1"
     ai_timeout_seconds: float = Field(default=45, ge=1, le=180)
+    ai_openai_max_completion_tokens: int = Field(default=1400, ge=256, le=8192)
+    ai_openai_max_context_chars: int = Field(default=12_000, ge=2000, le=64_000)
+    ai_openai_reasoning_effort: Literal["low", "medium", "high"] | None = "low"
+    ai_openai_rpm_limit: int = Field(default=20, ge=1, le=10_000)
+    ai_openai_tpm_limit: int = Field(default=6_400, ge=1_000, le=1_000_000)
+    ai_openai_rpd_limit: int = Field(default=500, ge=1, le=100_000)
+    ai_openai_max_concurrency: int = Field(default=2, ge=1, le=20)
 
     @field_validator(
         "cookie_domain",
@@ -102,6 +110,7 @@ class Settings(BaseSettings):
         "deployed_frontend_url",
         "embedding_openai_api_key",
         "embedding_gemini_api_key",
+        "ai_openai_api_key",
         mode="before",
     )
     @classmethod
@@ -167,8 +176,13 @@ class Settings(BaseSettings):
                     "SIGNALOPS_EMBEDDING_VERSION must identify the active Gemini model "
                     "and dimensions"
                 )
-        if self.ai_provider == "openai" and not self.ai_openai_api_key:
-            raise ValueError("SIGNALOPS_AI_OPENAI_API_KEY is required")
+        if self.ai_provider == "openai":
+            if not self.ai_openai_api_key or not self.ai_openai_api_key.get_secret_value().strip():
+                raise ValueError("SIGNALOPS_AI_OPENAI_API_KEY is required")
+            if not self.ai_openai_model.strip():
+                raise ValueError("SIGNALOPS_AI_OPENAI_MODEL is required")
+            if not self.ai_openai_base_url.strip():
+                raise ValueError("SIGNALOPS_AI_OPENAI_BASE_URL is required")
         return self
 
 

@@ -1,10 +1,64 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
+
+TEXT_BRIEFING_SECTIONS: tuple[str, ...] = (
+    "executiveSummary",
+    "technicalSummary",
+    "currentStatus",
+)
+
+LIST_BRIEFING_SECTIONS: tuple[str, ...] = (
+    "likelyContributingFactors",
+    "timelineHighlights",
+    "evidenceSummary",
+    "relevantRunbooks",
+    "relatedIncidents",
+    "openQuestions",
+    "suggestedNextSteps",
+)
+
+REQUIRED_BRIEFING_SECTIONS: frozenset[str] = frozenset(
+    (*TEXT_BRIEFING_SECTIONS, *LIST_BRIEFING_SECTIONS)
+)
+
+
+def validate_briefing_content(content: dict[str, Any]) -> None:
+    """Validate that required briefing sections exist with expected string or list types."""
+    missing = REQUIRED_BRIEFING_SECTIONS.difference(content)
+    if missing:
+        missing_list = ", ".join(sorted(missing))
+        raise ValueError(f"AI provider response is missing required sections: {missing_list}")
+    for key in TEXT_BRIEFING_SECTIONS:
+        value = content.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"AI provider response section '{key}' must be a non-empty string")
+    for key in LIST_BRIEFING_SECTIONS:
+        value = content.get(key)
+        if not isinstance(value, list) or any(
+            not isinstance(item, str) or not item.strip() for item in value
+        ):
+            raise ValueError(
+                f"AI provider response section '{key}' must be a list of non-empty strings"
+            )
+
+
+def sanitize_ai_error(message: str, *, secrets: tuple[str, ...] = ()) -> str:
+    """Scrub provider credentials and cap persisted or returned AI error messages."""
+    cleaned = message
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    cleaned = re.sub(r"Bearer\s+[A-Za-z0-9._\-]+", "Bearer [REDACTED]", cleaned, flags=re.I)
+    cleaned = re.sub(r"\b(?:gsk|sk)_[A-Za-z0-9._\-]{8,}\b", "[REDACTED]", cleaned)
+    cleaned = re.sub(r"\bsk-[A-Za-z0-9._\-]{8,}\b", "[REDACTED]", cleaned)
+    cleaned = re.sub(r"\bAIza[0-9A-Za-z\-_]{10,}\b", "[REDACTED]", cleaned)
+    return " ".join(cleaned.split())[:500]
 
 
 class AIGenerationKind(StrEnum):
@@ -115,3 +169,11 @@ class AIConflictError(Exception):
 
 class AIProviderUnavailableError(Exception):
     """The configured AI provider cannot generate a briefing."""
+
+
+class AIQuotaExceededError(Exception):
+    """An AI generation request or provider token budget has been exhausted."""
+
+    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds

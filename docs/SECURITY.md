@@ -35,17 +35,17 @@ in the [Threat model](THREAT_MODEL.md).
 
 - Request bodies, pagination, evidence, timeline, and search inputs are bounded.
 - Shared-access deployments apply bounded Redis-backed rate limits to login, mutation, search, semantic-search, and
-  AI-generation paths, plus fail-closed provider-level budgets for external embedding calls while preserving PostgreSQL keyword fallback.
+  AI-generation paths (minute and daily per-principal caps), plus fail-closed provider-level RPM/TPM/RPD budgets for external embedding and AI generation calls while preserving PostgreSQL keyword fallback.
 - The transactional outbox uses leases, bounded retries, dead-letter handling, and idempotent
   handlers.
 - Structured logs include correlation data and redact common secret, token, and content fields.
 
 ### AI and retrieval
 
-- Provider keys are supplied through environment configuration and are not returned through APIs.
+- Provider keys are supplied through environment configuration (`SecretStr`), masked from config `repr` and sanitized errors, and never returned through APIs.
 - Retrieval is organization-scoped and constrained by role visibility.
-- Retrieved content is treated as data rather than instructions.
-- Generated briefings require source citations and explicit uncertainty.
+- Retrieved content is framed as untrusted operational data rather than instructions.
+- Structured briefings enforce strict `json_schema` output, required section types, bounded context/completion tokens, and validated source citations (rejecting invalid or unauthorized citations before persistence).
 - Generated output cannot mutate incident lifecycle or evidence; acceptance creates a separate
   artifact.
 
