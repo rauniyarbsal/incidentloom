@@ -18,6 +18,8 @@ from signalops.domain.ai import (
     AIGenerationStatus,
     AIProviderResult,
     AISource,
+    AISourceOrigin,
+    AISourceOwnership,
     IncidentArtifact,
 )
 from signalops.domain.identity import Role
@@ -253,11 +255,12 @@ class SqlAlchemyAIRepository:
             if related_ids
             else []
         )
+        target_ref = f"INC-{incident.number}"
         sources = [
             AISource(
                 AICitationSourceType.INCIDENT,
                 incident.id,
-                f"INC-{incident.number}",
+                target_ref,
                 " ".join(
                     value
                     for value in [incident.title, incident.description, incident.impact]
@@ -265,6 +268,9 @@ class SqlAlchemyAIRepository:
                 )[:700],
                 f"/incidents/{incident.id}",
                 1.0,
+                AISourceOrigin.DIRECT_CONTEXT,
+                AISourceOwnership.TARGET_INCIDENT,
+                target_ref,
             )
         ]
         sources.extend(
@@ -274,6 +280,9 @@ class SqlAlchemyAIRepository:
                 item.name,
                 (item.description or item.name)[:700],
                 f"/services/{item.id}",
+                None,
+                AISourceOrigin.DIRECT_CONTEXT,
+                AISourceOwnership.SHARED_KNOWLEDGE,
             )
             for item in services
         )
@@ -284,6 +293,10 @@ class SqlAlchemyAIRepository:
                 f"Timeline · {item.kind.replace('_', ' ')}",
                 item.message[:700],
                 f"/incidents/{incident.id}#timeline",
+                None,
+                AISourceOrigin.DIRECT_CONTEXT,
+                AISourceOwnership.TARGET_INCIDENT,
+                target_ref,
             )
             for item in timeline
         )
@@ -294,6 +307,10 @@ class SqlAlchemyAIRepository:
                 f"Evidence · {item.title}",
                 item.content[:700],
                 f"/incidents/{incident.id}#evidence",
+                None,
+                AISourceOrigin.DIRECT_CONTEXT,
+                AISourceOwnership.TARGET_INCIDENT,
+                target_ref,
             )
             for item in evidence
         )
@@ -304,6 +321,9 @@ class SqlAlchemyAIRepository:
                 f"Runbook · {item.title}",
                 f"{item.summary}\n{item.body}"[:700],
                 f"/runbooks/{item.id}",
+                None,
+                AISourceOrigin.DIRECT_CONTEXT,
+                AISourceOwnership.SHARED_KNOWLEDGE,
             )
             for item in runbooks
         )
@@ -316,12 +336,17 @@ class SqlAlchemyAIRepository:
                     :700
                 ],
                 f"/incidents/{item.id}",
+                None,
+                AISourceOrigin.DIRECT_CONTEXT,
+                AISourceOwnership.RELATED_INCIDENT,
+                f"INC-{item.number}",
             )
             for item in related
         )
         return AIBriefingContext(
             incident.id,
             {
+                "reference": target_ref,
                 "number": incident.number,
                 "title": incident.title,
                 "description": incident.description,

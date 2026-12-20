@@ -288,7 +288,7 @@ class SqlAlchemySearchRepository:
                 incident_services=incident_services,
             ):
                 continue
-            hydrated.append(self._semantic_result(candidate, model))
+            hydrated.append(self._semantic_result(candidate, model, incident_context))
         return hydrated[offset : offset + limit], len(hydrated)
 
     async def _load_models(
@@ -357,7 +357,11 @@ class SqlAlchemySearchRepository:
         return True
 
     @staticmethod
-    def _semantic_result(candidate: SemanticSearchCandidate, model: SearchModel) -> SearchResult:
+    def _semantic_result(
+        candidate: SemanticSearchCandidate,
+        model: SearchModel,
+        incident_context: dict[UUID, IncidentModel],
+    ) -> SearchResult:
         if isinstance(model, IncidentModel):
             return SearchResult(
                 model.id,
@@ -374,6 +378,7 @@ class SqlAlchemySearchRepository:
                 RetrievalMode.SEMANTIC,
                 model.id,
                 f"Incident #{model.number}",
+                f"INC-{model.number}",
             )
         if isinstance(model, ServiceModel):
             return SearchResult(
@@ -410,6 +415,7 @@ class SqlAlchemySearchRepository:
                 "Runbook",
             )
         if isinstance(model, EvidenceItemModel):
+            parent = incident_context.get(model.incident_id)
             return SearchResult(
                 model.id,
                 candidate.type,
@@ -425,7 +431,9 @@ class SqlAlchemySearchRepository:
                 RetrievalMode.SEMANTIC,
                 model.id,
                 f"Evidence · {model.source_type}",
+                f"INC-{parent.number}" if parent else None,
             )
+        parent = incident_context.get(model.incident_id)
         return SearchResult(
             model.id,
             candidate.type,
@@ -441,4 +449,5 @@ class SqlAlchemySearchRepository:
             RetrievalMode.SEMANTIC,
             model.id,
             f"Timeline · {model.kind.replace('_', ' ')}",
+            f"INC-{parent.number}" if parent else None,
         )
