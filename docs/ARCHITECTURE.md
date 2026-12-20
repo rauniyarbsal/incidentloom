@@ -43,11 +43,11 @@ For a normal mutation:
 
 For an investigation briefing:
 
-1. The API authorizes access, enforces per-principal minute/daily quotas, and atomically records one active `queued` generation plus an `ai.briefing_requested` outbox event.
+1. The API authorizes access, enforces per-principal minute/daily quotas, and atomically records one active `queued` generation (enforced by a PostgreSQL partial unique index per organization and incident) plus an `ai.briefing_requested` outbox event.
 2. The worker claims the job, loads bounded direct incident context tagged with PostgreSQL-derived provenance (`target_incident`, `shared_knowledge`, `related_incident`), and retrieves optional organization-filtered semantic sources (`semantic_retrieval`, distinguishing `other_incident` references and conservative `unknown` provenance, continuing with an explicit warning if semantic retrieval is unavailable).
 3. It prioritizes target-incident context within the context budget, constructs a versioned prompt (`incident-briefing-v2`) framing incident records as untrusted data with explicit cross-incident attribution rules, and calls the configured provider with a strict `json_schema` contract under Redis provider RPM/TPM/RPD budgets (`SIGNALOPS_AI_PROMPT_VERSION` must match active provider instructions).
 4. Required section types and supplied source citations are validated before persisting `draft_content` or marking the generation `failed` with a sanitized error; SSE streams status, citations, warnings, and completion/error events from PostgreSQL.
-5. Generated drafts never mutate incidents directly and require explicit human acceptance to create an `incident_artifact`.
+5. Generated drafts never mutate incidents directly; draft review is read-only before explicit human acceptance creates an `incident_artifact`, and unaccepted drafts remain session-local across UI reloads.
 
 ## Event and indexing data flow
 
@@ -67,7 +67,7 @@ sequenceDiagram
   Worker->>DB: mark indexed / record failure
 ```
 
-Outbox polling avoids a database/queue dual-write. Workers claim with leases, retry transient failures with exponential backoff and jitter, and move exhausted jobs to a failed state for operator replay. Qdrant points store database identifiers and authorization metadata, never become a source of truth.
+Outbox polling (running in a standalone worker process or opt-in inside FastAPI `lifespan`) avoids a database/queue dual-write. Workers claim with execution-scoped leases, retry transient failures with exponential backoff and jitter, and move exhausted jobs to a dead-letter state for operator replay. Single-instance in-process workers pause polling when free-tier web containers sleep and recover pending work on restart under at-least-once semantics. Qdrant points store database identifiers and authorization metadata, never become a source of truth.
 
 ## Backend layers
 

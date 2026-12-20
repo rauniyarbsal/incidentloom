@@ -16,8 +16,8 @@
 
 ## Deployed vs. pending capabilities
 
-- **Deployed in public demo:** Core workspace workflows, authentication/RBAC, keyword search, Qdrant semantic collections populated across all five entity types via controlled index reconstruction using native Gemini embeddings (`gemini-embedding-2`, 768 dimensions), explicit keyword fallback, and one seeded accepted AI briefing artifact.
-- **Implemented locally / pending live enablement:** Live Groq briefing generation (`SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false` on the public demo) and opt-in in-process FastAPI `lifespan` worker execution (`SIGNALOPS_IN_PROCESS_WORKER_ENABLED=false` until deployment configuration enables it, subject to free-tier web instance sleep/restart boundaries; alongside longer-term deployment requirements such as centralized telemetry, load/resilience testing, and external security review).
+- **Deployed in public demo:** Core workspace workflows, authentication/RBAC with in-session refresh recovery, keyword search, Qdrant semantic collections populated across all five entity types using native Gemini embeddings (`gemini-embedding-2`, 768 dimensions) with explicit keyword fallback, live Groq structured briefing generation (`openai/gpt-oss-20b`, provenance-aware `incident-briefing-v2`) behind distributed Redis quota controls and single-active-generation PostgreSQL concurrency protection, explicit human acceptance, and opt-in in-process FastAPI `lifespan` outbox worker execution (`SIGNALOPS_IN_PROCESS_WORKER_ENABLED=true`).
+- **Known demo boundaries and future hardening:** Free-tier web instance sleep pauses in-process worker polling until restart (at-least-once rather than continuous 24/7 execution), draft review is read-only without edit-before-accept, unaccepted drafts remain session-local in the UI across page reloads, LLM output remains probabilistic and requires human verification, and dedicated worker services, centralized telemetry, load/resilience testing, and external security review remain future hardening items.
 
 ## Explicitly out of scope
 

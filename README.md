@@ -33,9 +33,10 @@ becoming durable incident records.
 
 ## Architecture
 
-IncidentLoom is a modular monolith with a separate worker runtime: FastAPI coordinates application
-use cases, PostgreSQL owns authoritative state, the transactional outbox drives asynchronous work,
-and Redis and Qdrant remain replaceable infrastructure concerns.
+IncidentLoom is a modular monolith with an outbox worker (run standalone or opt-in inside the API
+lifespan): FastAPI coordinates application use cases, PostgreSQL owns authoritative state, the
+transactional outbox drives asynchronous work, and Redis and Qdrant remain replaceable
+infrastructure concerns.
 
 See [Architecture](docs/ARCHITECTURE.md), [API](docs/API.md),
 [Database](docs/DATABASE.md), and [Operations](docs/OPERATIONS.md).
@@ -95,9 +96,9 @@ storage, and model providers are adapters around those boundaries.
 
 ### AI
 
-- Retrieval-Augmented Generation (RAG)
-- Native Gemini embeddings (`gemini-embedding-2`) and deterministic/OpenAI-compatible embedding adapters
-- OpenAI-compatible generation adapter (with deterministic local default)
+- Retrieval-Augmented Generation (RAG) with provenance-aware prompting (`incident-briefing-v2`)
+- Native Gemini embeddings (`gemini-embedding-2`, 768 dimensions) and deterministic/OpenAI-compatible embedding adapters
+- OpenAI-compatible structured generation (Groq `openai/gpt-oss-20b` in public demo; deterministic local default)
 
 ### Infrastructure
 
@@ -182,9 +183,15 @@ cited briefing workflows. It intentionally excludes external observability and i
 integrations, SSO, billing, autonomous remediation, chat, service graphs, metrics dashboards, and
 postmortem generation. Local development uses deterministic embedding and generation providers;
 external model execution requires explicitly configured providers. In the public demo deployment,
-native Gemini embeddings power semantic retrieval, while live LLM briefing generation remains
-disabled (`SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false`) and there is no continuously running
-background worker service.
+native Gemini embeddings (`gemini-embedding-2`, 768 dimensions) over Qdrant power semantic retrieval,
+live structured briefing generation runs via Groq (`openai/gpt-oss-20b`, `incident-briefing-v2`)
+behind distributed Redis quota controls, PostgreSQL active-generation concurrency guards, and
+citation validation, and an opt-in in-process outbox worker
+(`SIGNALOPS_IN_PROCESS_WORKER_ENABLED=true`) handles indexing and queued briefings while awake.
+Generated drafts are read-only before explicit human acceptance (no edit-before-accept),
+unaccepted drafts are only tracked within the active browser session across page reloads, LLM output
+remains probabilistic and requires human verification, and free-tier web instances pause in-process
+worker polling while asleep and recover pending work on restart under at-least-once delivery.
 
 Deployment and future work are documented in [Deployment](docs/DEPLOYMENT.md),
 [Deployment order](docs/DEPLOYMENT_ORDER.md), and [Roadmap](docs/ROADMAP.md). Interface guidance is
