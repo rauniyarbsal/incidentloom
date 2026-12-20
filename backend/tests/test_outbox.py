@@ -148,9 +148,53 @@ class InMemoryOutboxRepository:
                 self.events[item.id] = item
             return claimed
 
-    async def mark_completed(self, event_id: UUID, completed_at: datetime) -> bool:
+    async def renew_leases(self, events: list[OutboxEvent], now: datetime) -> list[OutboxEvent]:
+        renewed: list[OutboxEvent] = []
+        for event in events:
+            current = self.events[event.id]
+            if (
+                current.status == OutboxStatus.PROCESSING
+                and current.claimed_at == event.claimed_at
+                and current.attempts == event.attempts
+            ):
+                updated = replace(current, claimed_at=now, updated_at=now)
+                self.events[event.id] = updated
+                renewed.append(updated)
+        return renewed
+
+    async def release_events(self, events: list[OutboxEvent], now: datetime) -> int:
+        released = 0
+        for event in events:
+            current = self.events[event.id]
+            if (
+                current.status == OutboxStatus.PROCESSING
+                and current.claimed_at == event.claimed_at
+                and current.attempts == event.attempts
+            ):
+                self.events[event.id] = replace(
+                    current,
+                    status=OutboxStatus.FAILED if current.last_error else OutboxStatus.PENDING,
+                    claimed_at=None,
+                    attempts=max(0, current.attempts - 1),
+                    updated_at=now,
+                )
+                released += 1
+        return released
+
+    async def mark_completed(
+        self,
+        event_id: UUID,
+        completed_at: datetime,
+        *,
+        claimed_at: datetime | None = None,
+        attempts: int | None = None,
+    ) -> bool:
         item = self.events[event_id]
         if item.status != OutboxStatus.PROCESSING:
+            return False
+        if claimed_at is not None and item.claimed_at != claimed_at:
+            return False
+        if attempts is not None and item.attempts != attempts:
             return False
         self.events[event_id] = replace(
             item,
@@ -162,7 +206,12 @@ class InMemoryOutboxRepository:
 
     async def mark_failed(
         self, item: OutboxEvent, error: str, available_at: datetime, failed_at: datetime
-    ) -> OutboxStatus:
+    ) -> OutboxStatus | None:
+        current = self.events[item.id]
+        if current.status != OutboxStatus.PROCESSING or current.attempts != item.attempts:
+            return None
+        if item.claimed_at is not None and current.claimed_at != item.claimed_at:
+            return None
         status = (
             OutboxStatus.DEAD_LETTER if item.attempts >= item.max_attempts else OutboxStatus.FAILED
         )
@@ -254,3 +303,58 @@ async def test_operations_routes_reject_unauthenticated(client: AsyncClient) -> 
     assert (await client.get("/api/v1/operations/outbox")).status_code == 401
     assert (await client.get(f"/api/v1/operations/outbox/{uuid4()}")).status_code == 401
     assert (await client.post(f"/api/v1/operations/outbox/{uuid4()}/retry")).status_code == 401
+
+
+async def test_batch_lease_renewal_and_graceful_stop_release() -> None:
+    org = uuid4()
+    items = [event(org), event(org), event(org)]
+    repository = InMemoryOutboxRepository(items)
+    renewed_batches: list[list[UUID]] = []
+    original_renew = repository.renew_leases
+
+    async def tracking_renew(events_slice: list[OutboxEvent], now: datetime) -> list[OutboxEvent]:
+        renewed_batches.append([item.id for item in events_slice])
+        return await original_renew(events_slice, now)
+
+    repository.renew_leases = tracking_renew  # type: ignore[method-assign]
+    handled: list[UUID] = []
+
+    async def handler(current: OutboxEvent) -> None:
+        handled.append(current.id)
+
+    processor = OutboxProcessor(
+        repository,
+        {items[0].event_type: handler},
+        batch_size=3,
+        lease_timeout=timedelta(seconds=30),
+        base_backoff_seconds=1,
+    )
+    assert await processor.process_batch() == 3
+    assert handled == [item.id for item in items]
+    # Before item 1 -> renew [item1, item2]; before item 2 -> renew [item2]
+    assert renewed_batches == [[items[1].id, items[2].id], [items[2].id]]
+
+    # Graceful stop mid-batch releases unstarted items cleanly without burning attempts
+    stop_items = [event(org), event(org), event(org)]
+    stop_repo = InMemoryOutboxRepository(stop_items)
+    should_stop = False
+
+    async def stop_after_first(current: OutboxEvent) -> None:
+        nonlocal should_stop
+        if current.id == stop_items[0].id:
+            should_stop = True
+
+    stop_processor = OutboxProcessor(
+        stop_repo,
+        {stop_items[0].event_type: stop_after_first},
+        batch_size=3,
+        lease_timeout=timedelta(seconds=30),
+        base_backoff_seconds=1,
+        should_stop=lambda: should_stop,
+    )
+    assert await stop_processor.process_batch() == 1
+    assert stop_repo.events[stop_items[0].id].status == OutboxStatus.COMPLETED
+    for unstarted in stop_items[1:]:
+        assert stop_repo.events[unstarted.id].status == OutboxStatus.PENDING
+        assert stop_repo.events[unstarted.id].attempts == 0
+        assert stop_repo.events[unstarted.id].claimed_at is None

@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     outbox_max_attempts: int = Field(default=5, ge=1, le=20)
     outbox_lease_seconds: int = Field(default=60, ge=5, le=3600)
     outbox_base_backoff_seconds: float = Field(default=2.0, ge=0.1, le=300)
+    in_process_worker_enabled: bool = False
+    in_process_worker_poll_interval_seconds: float = Field(default=5.0, ge=0.5, le=60)
+    in_process_worker_batch_size: int = Field(default=5, ge=1, le=100)
+    in_process_worker_shutdown_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60)
     embedding_provider: Literal["deterministic", "openai", "gemini"] = "deterministic"
     embedding_version: str = "deterministic-v1"
     embedding_dimensions: int = Field(default=256, ge=8, le=4096)
@@ -149,8 +153,10 @@ class Settings(BaseSettings):
                 raise ValueError("Public signup must remain disabled for the demo")
             if not self.demo_user_password or len(self.demo_user_password.get_secret_value()) < 12:
                 raise ValueError("The demo user password must contain at least 12 characters")
-            if self.demo_allow_ai_generation and self.ai_provider == "disabled":
-                raise ValueError("Demo AI generation requires a configured AI provider")
+            if self.demo_allow_ai_generation and self.ai_provider != "openai":
+                raise ValueError(
+                    "Enabled demo AI generation requires an external AI provider (openai)"
+                )
         if self.embedding_provider == "openai" and (
             not self.embedding_openai_api_key
             or not self.embedding_openai_api_key.get_secret_value().strip()

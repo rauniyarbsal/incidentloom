@@ -131,3 +131,21 @@ def test_openai_groq_settings_validation_and_secret_redaction() -> None:
     assert "gsk_SecretValue123456" not in repr(valid)
     assert valid.ai_openai_api_key is not None
     assert valid.ai_openai_api_key.get_secret_value() == "gsk_SecretValue123456"
+    assert valid.in_process_worker_enabled is False
+    assert valid.in_process_worker_poll_interval_seconds == 5.0
+    assert valid.in_process_worker_batch_size == 5
+    assert valid.in_process_worker_shutdown_timeout_seconds == 10.0
+
+    with pytest.raises(ValidationError, match="external AI provider"):
+        Settings(
+            _env_file=None,
+            environment="demo",
+            demo_mode=True,
+            demo_user_password="portfolio-password",  # type: ignore[arg-type]
+            access_token_secret="x" * 32,
+            cookie_secure=True,
+            cookie_samesite="none",
+            cors_origins=["https://app.incidentloom.example"],
+            demo_allow_ai_generation=True,
+            ai_provider="deterministic",
+        )

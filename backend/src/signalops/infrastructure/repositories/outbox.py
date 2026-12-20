@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import structlog
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from signalops.domain.outbox import OutboxEvent, OutboxStatus
@@ -164,13 +165,85 @@ class SqlAlchemyOutboxRepository:
         await self._session.commit()
         return [self._event(model) for model in models]
 
-    async def mark_completed(self, event_id: UUID, completed_at: datetime) -> bool:
+    @staticmethod
+    def _ownership_predicates(events: list[OutboxEvent]) -> list[ColumnElement[bool]]:
+        return [
+            (OutboxEventModel.id == event.id)
+            & (OutboxEventModel.claimed_at == event.claimed_at)
+            & (OutboxEventModel.attempts == event.attempts)
+            for event in events
+            if event.claimed_at is not None
+        ]
+
+    async def renew_leases(self, events: list[OutboxEvent], now: datetime) -> list[OutboxEvent]:
+        predicates = self._ownership_predicates(events)
+        if not predicates:
+            return []
+        renewed_ids = set(
+            (
+                await self._session.scalars(
+                    update(OutboxEventModel)
+                    .where(
+                        OutboxEventModel.status == OutboxStatus.PROCESSING.value,
+                        or_(*predicates),
+                    )
+                    .values(claimed_at=now, updated_at=now)
+                    .returning(OutboxEventModel.id)
+                )
+            ).all()
+        )
+        await self._session.commit()
+        return [
+            replace(event, claimed_at=now, updated_at=now)
+            for event in events
+            if event.id in renewed_ids
+        ]
+
+    async def release_events(self, events: list[OutboxEvent], now: datetime) -> int:
+        predicates = self._ownership_predicates(events)
+        if not predicates:
+            return 0
         result = await self._session.execute(
             update(OutboxEventModel)
             .where(
-                OutboxEventModel.id == event_id,
                 OutboxEventModel.status == OutboxStatus.PROCESSING.value,
+                or_(*predicates),
             )
+            .values(
+                status=case(
+                    (OutboxEventModel.last_error.is_not(None), OutboxStatus.FAILED.value),
+                    else_=OutboxStatus.PENDING.value,
+                ),
+                claimed_at=None,
+                attempts=case(
+                    (OutboxEventModel.attempts > 0, OutboxEventModel.attempts - 1),
+                    else_=0,
+                ),
+                updated_at=now,
+            )
+        )
+        await self._session.commit()
+        return int(result.rowcount or 0)
+
+    async def mark_completed(
+        self,
+        event_id: UUID,
+        completed_at: datetime,
+        *,
+        claimed_at: datetime | None = None,
+        attempts: int | None = None,
+    ) -> bool:
+        filters: list[ColumnElement[bool]] = [
+            OutboxEventModel.id == event_id,
+            OutboxEventModel.status == OutboxStatus.PROCESSING.value,
+        ]
+        if claimed_at is not None:
+            filters.append(OutboxEventModel.claimed_at == claimed_at)
+        if attempts is not None:
+            filters.append(OutboxEventModel.attempts == attempts)
+        result = await self._session.execute(
+            update(OutboxEventModel)
+            .where(*filters)
             .values(
                 status=OutboxStatus.COMPLETED.value,
                 completed_at=completed_at,
@@ -179,23 +252,30 @@ class SqlAlchemyOutboxRepository:
                 updated_at=completed_at,
             )
         )
+        if not result.rowcount:
+            await self._session.rollback()
+            return False
         await self._session.commit()
         return result.rowcount == 1
 
     async def mark_failed(
         self, event: OutboxEvent, error: str, available_at: datetime, failed_at: datetime
-    ) -> OutboxStatus:
+    ) -> OutboxStatus | None:
         status = (
             OutboxStatus.DEAD_LETTER
             if event.attempts >= event.max_attempts
             else OutboxStatus.FAILED
         )
-        await self._session.execute(
+        filters: list[ColumnElement[bool]] = [
+            OutboxEventModel.id == event.id,
+            OutboxEventModel.status == OutboxStatus.PROCESSING.value,
+            OutboxEventModel.attempts == event.attempts,
+        ]
+        if event.claimed_at is not None:
+            filters.append(OutboxEventModel.claimed_at == event.claimed_at)
+        result = await self._session.execute(
             update(OutboxEventModel)
-            .where(
-                OutboxEventModel.id == event.id,
-                OutboxEventModel.status == OutboxStatus.PROCESSING.value,
-            )
+            .where(*filters)
             .values(
                 status=status.value,
                 available_at=available_at,
@@ -204,5 +284,8 @@ class SqlAlchemyOutboxRepository:
                 updated_at=failed_at,
             )
         )
+        if not result.rowcount:
+            await self._session.rollback()
+            return None
         await self._session.commit()
         return status
