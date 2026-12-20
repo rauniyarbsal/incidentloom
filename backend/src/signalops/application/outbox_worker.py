@@ -23,6 +23,7 @@ class OutboxProcessor:
         lease_timeout: timedelta,
         base_backoff_seconds: float,
         jitter: Callable[[], float] = random.random,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self._repository = repository
         self._handlers = handlers
@@ -30,6 +31,7 @@ class OutboxProcessor:
         self._lease_timeout = lease_timeout
         self._base_backoff_seconds = base_backoff_seconds
         self._jitter = jitter
+        self._should_stop = should_stop
         self._logger = structlog.get_logger()
 
     async def process_batch(self) -> int:
@@ -37,9 +39,23 @@ class OutboxProcessor:
         events = await self._repository.claim_events(
             batch_size=self._batch_size, now=now, lease_timeout=self._lease_timeout
         )
-        for event in events:
+        if not events:
+            return 0
+        pending = list(events)
+        processed = 0
+        while pending:
+            if self._should_stop and self._should_stop():
+                await self._repository.release_events(pending, datetime.now(UTC))
+                break
+            if processed > 0:
+                pending = await self._repository.renew_leases(pending, datetime.now(UTC))
+                if not pending:
+                    break
+            event = pending[0]
             await self._process(event)
-        return len(events)
+            processed += 1
+            pending = pending[1:]
+        return processed
 
     async def _process(self, event: OutboxEvent) -> None:
         log = self._logger.bind(
@@ -56,7 +72,18 @@ class OutboxProcessor:
         try:
             handler = self._handlers[event.event_type]
             await handler(event)
-            await self._repository.mark_completed(event.id, datetime.now(UTC))
+            completed = await self._repository.mark_completed(
+                event.id,
+                datetime.now(UTC),
+                claimed_at=event.claimed_at,
+                attempts=event.attempts,
+            )
+            if not completed:
+                log.warning(
+                    "outbox_event_completion_skipped_stale",
+                    processing_duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                )
+                return
             log.info(
                 "outbox_event_completed",
                 processing_duration_ms=round((time.perf_counter() - started) * 1000, 2),
@@ -71,6 +98,13 @@ class OutboxProcessor:
                 failed_at + timedelta(seconds=delay),
                 failed_at,
             )
+            if status is None:
+                log.warning(
+                    "outbox_event_failure_skipped_stale",
+                    error_type=type(exc).__name__,
+                    processing_duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                )
+                return
             log.error(
                 "outbox_event_failed",
                 status=status.value,

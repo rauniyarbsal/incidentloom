@@ -17,7 +17,7 @@
 ## Deployed vs. pending capabilities
 
 - **Deployed in public demo:** Core workspace workflows, authentication/RBAC, keyword search, Qdrant semantic collections populated across all five entity types via controlled index reconstruction using native Gemini embeddings (`gemini-embedding-2`, 768 dimensions), explicit keyword fallback, and one seeded accepted AI briefing artifact.
-- **Implemented locally / pending live enablement:** Live LLM briefing generation (`SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false` on the public demo) and a continuously running background worker service (alongside deployment requirements such as centralized telemetry, load/resilience testing, and external security review).
+- **Implemented locally / pending live enablement:** Live Groq briefing generation (`SIGNALOPS_DEMO_ALLOW_AI_GENERATION=false` on the public demo) and opt-in in-process FastAPI `lifespan` worker execution (`SIGNALOPS_IN_PROCESS_WORKER_ENABLED=false` until deployment configuration enables it, subject to free-tier web instance sleep/restart boundaries; alongside longer-term deployment requirements such as centralized telemetry, load/resilience testing, and external security review).
 
 ## Explicitly out of scope
 

@@ -22,7 +22,7 @@ from signalops.infrastructure.rate_limits import (
     RedisSemanticSearchQuota,
 )
 from signalops.infrastructure.settings import Settings
-from signalops.interfaces import remote_demo_reset
+from signalops.interfaces import deploy_check, remote_demo_reset
 from signalops.interfaces.api import dependencies
 
 
@@ -282,3 +282,72 @@ async def test_ai_generation_quota_and_provider_budget_fail_closed() -> None:
             tpm_limit=8000,
             rpd_limit=500,
         ).authorize(estimated_tokens=1000)
+
+
+def test_deploy_check_gates_live_ai_on_db_guard_credentials_and_quotas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def managed_settings(**changes: object) -> Settings:
+        base: dict[str, object] = {
+            "redis_url": "rediss://default:pass@redis.example:6379/0",
+            "qdrant_url": "https://qdrant.example",
+            "qdrant_api_key": "qdrant-secret",
+            "embedding_provider": "gemini",
+            "embedding_gemini_api_key": "AIzaTestSecretValue",
+            "embedding_gemini_model": "gemini-embedding-2",
+            "embedding_dimensions": 768,
+            "embedding_version": "gemini-embedding-2-v1-768",
+            "ai_provider": "openai",
+            "ai_openai_api_key": "gsk_test_secret",
+            "ai_openai_model": "openai/gpt-oss-20b",
+            "ai_openai_base_url": "https://api.groq.com/openai/v1",
+            "ai_openai_tpm_limit": 6400,
+            "rate_limit_ai": 3,
+            "rate_limit_ai_daily": 25,
+            "demo_allow_ai_generation": True,
+            "in_process_worker_enabled": True,
+        }
+        base.update(changes)
+        return demo_settings(**base)
+
+    # Disabled live AI does not require the active-generation DB index probe
+    monkeypatch.setattr(
+        deploy_check,
+        "get_settings",
+        lambda: managed_settings(demo_allow_ai_generation=False, ai_provider="deterministic"),
+    )
+    deploy_check.check(db_guard_checker=lambda _url: False)
+
+    # Missing index 0010 blocks enabling live generation
+    monkeypatch.setattr(deploy_check, "get_settings", lambda: managed_settings())
+    with pytest.raises(RuntimeError, match="uq_ai_generations_active_incident"):
+        deploy_check.check(db_guard_checker=lambda _url: False)
+
+    # External provider, credentials, and unsafe Groq TPM/quota limits fail validation
+    monkeypatch.setattr(
+        deploy_check,
+        "get_settings",
+        lambda: managed_settings().model_copy(update={"ai_provider": "deterministic"}),
+    )
+    with pytest.raises(RuntimeError, match="external AI provider"):
+        deploy_check.check(db_guard_checker=lambda _url: True)
+
+    monkeypatch.setattr(
+        deploy_check,
+        "get_settings",
+        lambda: managed_settings().model_copy(update={"ai_openai_api_key": None}),
+    )
+    with pytest.raises(RuntimeError, match="SIGNALOPS_AI_OPENAI_API_KEY"):
+        deploy_check.check(db_guard_checker=lambda _url: True)
+
+    monkeypatch.setattr(
+        deploy_check,
+        "get_settings",
+        lambda: managed_settings(ai_openai_tpm_limit=12000, rate_limit_ai_daily=500),
+    )
+    with pytest.raises(RuntimeError, match="8000 TPM"):
+        deploy_check.check(db_guard_checker=lambda _url: True)
+
+    # Valid credentials, conservative quota bounds, and confirmed 0010 constraint pass
+    monkeypatch.setattr(deploy_check, "get_settings", lambda: managed_settings())
+    deploy_check.check(db_guard_checker=lambda _url: True)
