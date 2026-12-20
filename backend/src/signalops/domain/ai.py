@@ -7,6 +7,8 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+DEFAULT_BRIEFING_PROMPT_VERSION = "incident-briefing-v2"
+
 TEXT_BRIEFING_SECTIONS: tuple[str, ...] = (
     "executiveSummary",
     "technicalSummary",
@@ -82,6 +84,20 @@ class AICitationSourceType(StrEnum):
     SERVICE = "service"
 
 
+class AISourceOrigin(StrEnum):
+    DIRECT_CONTEXT = "direct_context"
+    SEMANTIC_RETRIEVAL = "semantic_retrieval"
+    UNKNOWN = "unknown"
+
+
+class AISourceOwnership(StrEnum):
+    TARGET_INCIDENT = "target_incident"
+    RELATED_INCIDENT = "related_incident"
+    OTHER_INCIDENT = "other_incident"
+    SHARED_KNOWLEDGE = "shared_knowledge"
+    UNKNOWN = "unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class AISource:
     source_type: AICitationSourceType
@@ -90,6 +106,9 @@ class AISource:
     excerpt: str
     entity_url: str
     relevance_score: float | None = None
+    retrieval_origin: AISourceOrigin = AISourceOrigin.UNKNOWN
+    ownership_scope: AISourceOwnership = AISourceOwnership.UNKNOWN
+    owner_incident_reference: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -44,10 +44,9 @@ in the [Threat model](THREAT_MODEL.md).
 
 - Provider keys are supplied through environment configuration (`SecretStr`), masked from config `repr` and sanitized errors, and never returned through APIs.
 - Retrieval is organization-scoped and constrained by role visibility.
-- Retrieved content is framed as untrusted operational data rather than instructions.
+- Retrieved content is framed as untrusted operational data with PostgreSQL-derived source ownership metadata (`target_incident`, `related_incident`, `other_incident`, `shared_knowledge`, `unknown`) and explicit anti-extrapolation prompt boundaries (`incident-briefing-v2`).
 - Structured briefings enforce strict `json_schema` output, required section types, bounded context/completion tokens, and validated source citations (rejecting invalid or unauthorized citations before persistence).
-- Generated output cannot mutate incident lifecycle or evidence; acceptance creates a separate
-  artifact.
+- Generated output cannot mutate incident lifecycle or evidence; acceptance creates a separate artifact, and deterministic validation does not substitute for human factual review.
 
 ### Deployment configuration
 

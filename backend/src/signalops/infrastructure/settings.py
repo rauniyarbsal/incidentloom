@@ -6,6 +6,8 @@ from typing import Literal
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from signalops.domain.ai import DEFAULT_BRIEFING_PROMPT_VERSION
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -93,7 +95,7 @@ class Settings(BaseSettings):
     semantic_chunk_characters: int = Field(default=1800, ge=200, le=12000)
     semantic_qdrant_timeout_seconds: float = Field(default=10, ge=0.5, le=60)
     ai_provider: Literal["disabled", "deterministic", "openai"] = "deterministic"
-    ai_prompt_version: str = "incident-briefing-v1"
+    ai_prompt_version: str = DEFAULT_BRIEFING_PROMPT_VERSION
     ai_openai_api_key: SecretStr | None = None
     ai_openai_model: str = "gpt-4.1-mini"
     ai_openai_base_url: str = "https://api.openai.com/v1"
@@ -189,6 +191,11 @@ class Settings(BaseSettings):
                 raise ValueError("SIGNALOPS_AI_OPENAI_MODEL is required")
             if not self.ai_openai_base_url.strip():
                 raise ValueError("SIGNALOPS_AI_OPENAI_BASE_URL is required")
+            if self.ai_prompt_version.strip() != DEFAULT_BRIEFING_PROMPT_VERSION:
+                raise ValueError(
+                    "SIGNALOPS_AI_PROMPT_VERSION must match active OpenAI briefing "
+                    f"instructions ({DEFAULT_BRIEFING_PROMPT_VERSION})"
+                )
         return self
 
 

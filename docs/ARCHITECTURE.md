@@ -44,8 +44,8 @@ For a normal mutation:
 For an investigation briefing:
 
 1. The API authorizes access, enforces per-principal minute/daily quotas, and atomically records one active `queued` generation plus an `ai.briefing_requested` outbox event.
-2. The worker claims the job, loads bounded incident context, and retrieves optional organization-filtered semantic sources (continuing with an explicit warning if semantic retrieval is unavailable).
-3. It constructs a versioned prompt framing incident records as untrusted data and calls the configured provider with a strict `json_schema` contract under Redis provider RPM/TPM/RPD budgets.
+2. The worker claims the job, loads bounded direct incident context tagged with PostgreSQL-derived provenance (`target_incident`, `shared_knowledge`, `related_incident`), and retrieves optional organization-filtered semantic sources (`semantic_retrieval`, distinguishing `other_incident` references and conservative `unknown` provenance, continuing with an explicit warning if semantic retrieval is unavailable).
+3. It prioritizes target-incident context within the context budget, constructs a versioned prompt (`incident-briefing-v2`) framing incident records as untrusted data with explicit cross-incident attribution rules, and calls the configured provider with a strict `json_schema` contract under Redis provider RPM/TPM/RPD budgets (`SIGNALOPS_AI_PROMPT_VERSION` must match active provider instructions).
 4. Required section types and supplied source citations are validated before persisting `draft_content` or marking the generation `failed` with a sanitized error; SSE streams status, citations, warnings, and completion/error events from PostgreSQL.
 5. Generated drafts never mutate incidents directly and require explicit human acceptance to create an `incident_artifact`.
 

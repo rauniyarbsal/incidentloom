@@ -48,6 +48,7 @@ class SearchResult:
     retrieval_mode: RetrievalMode = RetrievalMode.KEYWORD
     source_entity_id: UUID | None = None
     citation_label: str | None = None
+    related_incident_reference: str | None = None
 
 
 class InvalidSearchError(Exception):
